@@ -1,0 +1,164 @@
+#!/usr/bin/env python3
+"""
+Консольный интерфейс (CLI) и демон интеллектуального архиватора RESERV (`bin/reserv`).
+Поддерживает команды:
+  reserv backup <source_paths...> -o <output.rsvx> [--password PASS]
+  reserv restore <archive.rsvx> -d <destination_dir> [--password PASS] [--select PATH ...]
+  reserv inspect <archive.rsvx> [--password PASS]
+  reserv analyze <target_path>
+  reserv serve [--host 0.0.0.0] [--port 8000]
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+
+REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+if REPO_ROOT not in sys.path:
+    sys.path.insert(0, REPO_ROOT)
+
+from reserv_core.analyzer import IntelligentContentAnalyzer
+from reserv_core.engine import OneShotBackupCoordinator, RestoreCoordinator
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        prog="reserv",
+        description="RESERV — Интеллектуальное резервное копирование и сжатие без потерь (.rsvx)",
+    )
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p_backup = sub.add_parser("backup", help="Создать сжатый архив .rsvx (Вариант задачи 1)")
+    p_backup.add_argument("sources", nargs="+", help="Исходные файлы и папки")
+    p_backup.add_argument("-o", "--output", required=True, help="Путь к выходному файлу .rsvx")
+    p_backup.add_argument("-p", "--password", default=None, help="Пароль шифрования архива (Argon2id + XChaCha20-Poly1305)")
+    p_backup.add_argument("--solid-mb", type=int, default=16, help="Размер Solid-фрейма в МБ (по умолчанию 16)")
+
+    p_restore = sub.add_parser("restore", help="Распаковать архив .rsvx или отдельные файлы с проверкой BLAKE3")
+    p_restore.add_argument("archive", help="Путь к архиву .rsvx")
+    p_restore.add_argument("-d", "--destination", required=True, help="Папка назначения распаковки")
+    p_restore.add_argument("-p", "--password", default=None, help="Пароль архива")
+    p_restore.add_argument("-s", "--select", nargs="*", default=None, help="Выборочные пути внутри архива")
+    p_restore.add_argument(
+        "--include-virtual-inner",
+        action="store_true",
+        help="Извлекать также виртуальные файлы изнутри вложенных архивов",
+    )
+
+    p_inspect = sub.add_parser("inspect", help="Просмотреть каталог, цепочки и корень Меркла архива .rsvx")
+    p_inspect.add_argument("archive", help="Путь к архиву .rsvx")
+    p_inspect.add_argument("-p", "--password", default=None, help="Пароль архива")
+
+    p_verify = sub.add_parser("verify", help="Полная криптографическая и поблочная BLAKE3-проверка архива .rsvx")
+    p_verify.add_argument("archive", help="Путь к архиву .rsvx")
+    p_verify.add_argument("-p", "--password", default=None, help="Пароль архива")
+
+    p_analyze = sub.add_parser("analyze", help="Запустить 24-признаковый ML-анализатор на файле или папке")
+    p_analyze.add_argument("target", help="Путь к файлу или папке")
+
+    p_serve = sub.add_parser("serve", help="Запустить веб-панель управления и REST/WS демон")
+    p_serve.add_argument("--host", default="0.0.0.0", help="Хост привязки (по умолчанию 0.0.0.0)")
+    p_serve.add_argument("--port", type=int, default=8000, help="Порт (по умолчанию 8000)")
+
+    args = parser.parse_args()
+
+    if args.cmd == "backup":
+        coord = OneShotBackupCoordinator(solid_frame_size_mb=args.solid_mb)
+        stats = coord.create_backup(
+            source_paths=args.sources,
+            output_archive_path=args.output,
+            password=args.password,
+        )
+        print(json.dumps(stats.to_dict(), indent=2, ensure_ascii=False))
+        return 0
+
+    if args.cmd == "restore":
+        rc = RestoreCoordinator()
+        rstats = rc.restore(
+            archive_path=args.archive,
+            destination_path=args.destination,
+            password=args.password,
+            selected_paths=args.select,
+            include_virtual_inner=args.include_virtual_inner,
+        )
+        print(json.dumps(rstats.to_dict(), indent=2, ensure_ascii=False))
+        return 0
+
+    if args.cmd == "verify":
+        rc = RestoreCoordinator()
+        sb, tail, catalog = rc.verify_archive(args.archive, password=args.password)
+        print(
+            json.dumps(
+                {
+                    "verified": True,
+                    "archive_uuid_hex": sb.archive_uuid.hex(),
+                    "merkle_root_blake3_hex": tail.merkle_root_blake3.hex(),
+                    "total_frames": tail.total_frames,
+                    "total_entries": len(catalog.files),
+                },
+                indent=2,
+                ensure_ascii=False,
+            )
+        )
+        return 0
+
+    if args.cmd == "inspect":
+        rc = RestoreCoordinator()
+        sb, tail, catalog, _ = rc.inspect_archive(args.archive, password=args.password)
+        print(
+            json.dumps(
+                {
+                    "archive_uuid_hex": sb.archive_uuid.hex(),
+                    "merkle_root_blake3_hex": tail.merkle_root_blake3.hex(),
+                    "total_frames": tail.total_frames,
+                    "total_uncompressed_bytes": tail.total_uncompressed_bytes,
+                    "total_compressed_bytes": tail.total_compressed_bytes,
+                    "chain_recipes": [cr.to_dict() for cr in catalog.chain_recipes],
+                    "files_count": len(catalog.files),
+                    "files": [fe.to_dict() for fe in catalog.files],
+                },
+                indent=2,
+                ensure_ascii=False,
+            )
+        )
+        return 0
+
+    if args.cmd == "analyze":
+        analyzer = IntelligentContentAnalyzer()
+        target = os.path.abspath(args.target)
+        results = []
+        if os.path.isfile(target):
+            with open(target, "rb") as f:
+                results.append(analyzer.analyze_bytes(f.read(), file_path=target).to_dict())
+        else:
+            for root, dirs, files in os.walk(target):
+                dirs.sort()
+                files.sort()
+                for fn in files:
+                    fp = os.path.join(root, fn)
+                    if os.path.isfile(fp) and not os.path.islink(fp):
+                        with open(fp, "rb") as f:
+                            results.append(
+                                analyzer.analyze_bytes(
+                                    f.read(),
+                                    file_path=fp,
+                                    rel_path=os.path.relpath(fp, target),
+                                ).to_dict()
+                            )
+        print(json.dumps({"analyzed": results}, indent=2, ensure_ascii=False))
+        return 0
+
+    if args.cmd == "serve":
+        import uvicorn
+
+        uvicorn.run("reserv_core.server:app", host=args.host, port=args.port, reload=False)
+        return 0
+
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
