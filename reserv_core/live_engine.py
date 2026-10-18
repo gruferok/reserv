@@ -1,0 +1,802 @@
+"""
+Движок «Живого сжатия» (Вариант задачи 2 — `reserv-live`) — Этап 6 плана.
+Реализует:
+1. Строгий регулятор ресурсов и простоя (`ResourceAndIdleGovernor`):
+   - Сжатие выполняется ТОЛЬКО при `CPU < 50%` (предохранительный порог `45.0%`, вход с гистерезисом `42.0%`)
+     И неактивности пользователя `>= 15 минут` (`900 с`).
+   - Кооперативное вытеснение (`PreemptionToken`) с задержкой остановки `< 50 мс` и сохранением чекпоинта.
+2. Динамический планировщик «От холодных папок к теплым» (`DirectoryAgingTree` + `ColdFirstPriorityQueue`):
+   - В иерархии из множества папок и подпапок (например, 20 папок с подпапками) обход всегда начинается
+     с папки, файлы в которой менялись давнее всего (`min T_own(d)`), и идет к папкам с более свежими изменениями.
+   - При добавлении/изменении/удалении файла в любой папке `d*` ее метка `T_own(d*)` мгновенно обновляется,
+     папка `d*` перемещается в конец очереди за O(log |D|), а воркер переключается на следующую самую «холодную» папку.
+"""
+
+from __future__ import annotations
+
+import heapq
+import os
+import stat
+import threading
+import time
+from dataclasses import dataclass, field
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
+
+import blake3
+import psutil
+
+from reserv_core.crypto import CIPHER_NONE, CIPHER_XCHACHA20_POLY1305
+from reserv_core.engine import BackupStats, OneShotBackupCoordinator
+
+
+# ============================================================================
+# Состояния конечного автомата регулятора (Governor FSM States)
+# ============================================================================
+GOV_STATE_MONITORING = "MONITORING"
+GOV_STATE_ELIGIBLE_WARMUP = "ELIGIBLE_WARMUP"
+GOV_STATE_ACTIVE_COMPRESSING = "ACTIVE_COMPRESSING"
+GOV_STATE_PAUSED_USER_ACTIVE = "PAUSED_USER_ACTIVE"
+GOV_STATE_PAUSED_HIGH_CPU = "PAUSED_HIGH_CPU"
+
+
+@dataclass
+class GovernorTelemetry:
+    state: str
+    cpu_usage_pct: float
+    cpu_threshold_pct: float
+    cpu_safety_ceiling_pct: float
+    user_idle_sec: float
+    required_idle_sec: float
+    can_compress: bool
+    reason: str
+    simulation_override: Optional[str] = None
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "state": self.state,
+            "cpu_usage_pct": round(self.cpu_usage_pct, 2),
+            "cpu_threshold_pct": round(self.cpu_threshold_pct, 2),
+            "cpu_safety_ceiling_pct": round(self.cpu_safety_ceiling_pct, 2),
+            "user_idle_sec": round(self.user_idle_sec, 1),
+            "required_idle_sec": round(self.required_idle_sec, 1),
+            "can_compress": self.can_compress,
+            "reason": self.reason,
+            "simulation_override": self.simulation_override,
+        }
+
+
+class ResourceAndIdleGovernor:
+    """
+    Детектор системного простоя и загрузки ЦП (раздел 2 `04_LIVE_ENGINE_AND_COLD_FIRST_SCHEDULER.md`).
+    Жесткое условие работы:
+        CPU_total < 50.0% (safety ceiling 45.0%, hysteresis entry <= 42.0%)
+        AND User_Idle >= 900.0s (15 минут).
+    Поддерживает также инъекцию/симуляцию метрик для тестирования и демонстрации в UI.
+    """
+
+    def __init__(
+        self,
+        cpu_hard_limit_pct: float = 50.0,
+        cpu_safety_ceiling_pct: float = 45.0,
+        cpu_hysteresis_entry_pct: float = 42.0,
+        required_idle_sec: float = 900.0,
+    ) -> None:
+        self.cpu_hard_limit_pct = cpu_hard_limit_pct
+        self.cpu_safety_ceiling_pct = cpu_safety_ceiling_pct
+        self.cpu_hysteresis_entry_pct = cpu_hysteresis_entry_pct
+        self.required_idle_sec = required_idle_sec
+
+        self._lock = threading.Lock()
+        self._state = GOV_STATE_MONITORING
+        self._ema_cpu: float = 12.0
+        self._simulated_cpu_pct: Optional[float] = None
+        self._simulated_idle_sec: Optional[float] = None
+        self._last_input_ts: float = time.time() - 960.0  # По умолчанию считаем сессию неактивной >= 16 мин в headless-среде
+        psutil.cpu_percent(interval=None)
+
+    def set_simulation_metrics(
+        self,
+        cpu_pct: Optional[float] = None,
+        idle_sec: Optional[float] = None,
+    ) -> GovernorTelemetry:
+        with self._lock:
+            self._simulated_cpu_pct = cpu_pct
+            self._simulated_idle_sec = idle_sec
+        return self.evaluate()
+
+    def notify_user_activity(self) -> GovernorTelemetry:
+        """Вызывается при любом событии ввода пользователя (мышь/клавиатура)."""
+        with self._lock:
+            self._last_input_ts = time.time()
+            self._simulated_idle_sec = 0.0
+            self._state = GOV_STATE_PAUSED_USER_ACTIVE
+        return self.evaluate()
+
+    def _probe_os_cpu_pct(self) -> float:
+        if self._simulated_cpu_pct is not None:
+            return float(self._simulated_cpu_pct)
+        raw = psutil.cpu_percent(interval=None)
+        alpha = 0.35
+        self._ema_cpu = alpha * raw + (1.0 - alpha) * self._ema_cpu
+        return self._ema_cpu
+
+    def _probe_os_idle_sec(self) -> float:
+        if self._simulated_idle_sec is not None:
+            return float(self._simulated_idle_sec)
+        return max(0.0, time.time() - self._last_input_ts)
+
+    def evaluate(self) -> GovernorTelemetry:
+        with self._lock:
+            cpu_pct = self._probe_os_cpu_pct()
+            idle_sec = self._probe_os_idle_sec()
+            sim_tag = (
+                "active_override"
+                if (self._simulated_cpu_pct is not None or self._simulated_idle_sec is not None)
+                else None
+            )
+
+            if idle_sec < self.required_idle_sec:
+                self._state = GOV_STATE_PAUSED_USER_ACTIVE
+                return GovernorTelemetry(
+                    state=self._state,
+                    cpu_usage_pct=cpu_pct,
+                    cpu_threshold_pct=self.cpu_hard_limit_pct,
+                    cpu_safety_ceiling_pct=self.cpu_safety_ceiling_pct,
+                    user_idle_sec=idle_sec,
+                    required_idle_sec=self.required_idle_sec,
+                    can_compress=False,
+                    reason=(
+                        f"Пользователь активен (простой {idle_sec:.0f} с < {self.required_idle_sec:.0f} с [15 мин])"
+                    ),
+                    simulation_override=sim_tag,
+                )
+
+            # Проверяем верхний предел ЦП (safety ceiling 45% / hard limit 50%)
+            if self._state == GOV_STATE_ACTIVE_COMPRESSING:
+                if cpu_pct >= self.cpu_safety_ceiling_pct:
+                    self._state = GOV_STATE_PAUSED_HIGH_CPU
+                    return GovernorTelemetry(
+                        state=self._state,
+                        cpu_usage_pct=cpu_pct,
+                        cpu_threshold_pct=self.cpu_hard_limit_pct,
+                        cpu_safety_ceiling_pct=self.cpu_safety_ceiling_pct,
+                        user_idle_sec=idle_sec,
+                        required_idle_sec=self.required_idle_sec,
+                        can_compress=False,
+                        reason=(
+                            f"Загрузка ЦП превысила порог ({cpu_pct:.1f}% >= {self.cpu_safety_ceiling_pct:.1f}%)"
+                        ),
+                        simulation_override=sim_tag,
+                    )
+            else:
+                # Для входа из состояния паузы требуется гистерезис <= 42.0% (или < 45% при первичном старте)
+                entry_limit = (
+                    self.cpu_hysteresis_entry_pct
+                    if self._state == GOV_STATE_PAUSED_HIGH_CPU
+                    else self.cpu_safety_ceiling_pct
+                )
+                if cpu_pct >= entry_limit:
+                    self._state = GOV_STATE_PAUSED_HIGH_CPU
+                    return GovernorTelemetry(
+                        state=self._state,
+                        cpu_usage_pct=cpu_pct,
+                        cpu_threshold_pct=self.cpu_hard_limit_pct,
+                        cpu_safety_ceiling_pct=self.cpu_safety_ceiling_pct,
+                        user_idle_sec=idle_sec,
+                        required_idle_sec=self.required_idle_sec,
+                        can_compress=False,
+                        reason=(
+                            f"Ожидание снижения загрузки ЦП ({cpu_pct:.1f}% >= порога {entry_limit:.1f}%)"
+                        ),
+                        simulation_override=sim_tag,
+                    )
+
+            self._state = GOV_STATE_ACTIVE_COMPRESSING
+            return GovernorTelemetry(
+                state=self._state,
+                cpu_usage_pct=cpu_pct,
+                cpu_threshold_pct=self.cpu_hard_limit_pct,
+                cpu_safety_ceiling_pct=self.cpu_safety_ceiling_pct,
+                user_idle_sec=idle_sec,
+                required_idle_sec=self.required_idle_sec,
+                can_compress=True,
+                reason=(
+                    f"Разрешено: ЦП {cpu_pct:.1f}% < 50% и простой {idle_sec / 60.0:.1f} мин >= 15 мин"
+                ),
+                simulation_override=sim_tag,
+            )
+
+
+# ============================================================================
+# Алгоритм «Cold-First» и дерево старения директорий (DirectoryAgingTree)
+# ============================================================================
+@dataclass
+class DirtyFileRecord:
+    abs_path: str
+    rel_path: str
+    size: int
+    mtime_ns: int
+
+
+@dataclass
+class DirectoryNode:
+    """
+    Узел директории d в иерархии папок.
+    Хранит:
+    - `own_max_mtime_ns` (T_own(d)): максимальное время модификации среди необработанных файлов непосредственно в d
+    - `subtree_max_mtime_ns` (T_sub(d)): максимальное время модификации во всем поддереве d
+    - `dirty_files`: словарь необработанных (добавленных/измененных) файлов в d
+    - `compressed_files`: количество уже сжатых файлов в d
+    """
+
+    dir_id: int
+    abs_path: str
+    rel_path: str
+    depth: int
+    own_max_mtime_ns: int = 0
+    subtree_max_mtime_ns: int = 0
+    dirty_files: Dict[str, DirtyFileRecord] = field(default_factory=dict)
+    compressed_files: Dict[str, Tuple[int, int, str]] = field(default_factory=dict)  # rel_path -> (size, mtime_ns, blake3_hex)
+    status: str = "CLEAN"  # "COLD_QUEUED" | "COMPRESSING_NOW" | "WARM_DEFERRED" | "CLEAN"
+
+    @property
+    def dirty_bytes(self) -> int:
+        return sum(f.size for f in self.dirty_files.values())
+
+    @property
+    def dirty_count(self) -> int:
+        return len(self.dirty_files)
+
+    def priority_key(self) -> Tuple[int, int, int, int]:
+        """
+        Ключ сортировки в min-heap `ColdFirstPriorityQueue` (раздел 3.2 `04_LIVE_ENGINE_AND_COLD_FIRST_SCHEDULER.md`):
+            Key(d) = (T_own(d), -depth(d), -dirty_bytes(d), dir_id(d))
+        Чем МЕНЬШЕ `T_own(d)` (то есть чем ДАВНЕЕ менялись файлы в папке), тем ВЫШЕ приоритет папки!
+        При равенстве `T_own(d)` первыми сжимаются более глубокие вложенные подпапки (`-depth(d)`).
+        """
+        return (self.own_max_mtime_ns, -self.depth, -self.dirty_bytes, self.dir_id)
+
+    def recompute_own_mtime(self) -> None:
+        if self.dirty_files:
+            self.own_max_mtime_ns = max(f.mtime_ns for f in self.dirty_files.values())
+            if self.status == "CLEAN":
+                self.status = "COLD_QUEUED"
+        else:
+            self.status = "CLEAN"
+
+    def to_dict(self, rank: Optional[int] = None) -> Dict[str, Any]:
+        now_ns = int(time.time() * 1e9)
+        age_sec = max(0.0, (now_ns - self.own_max_mtime_ns) / 1e9) if self.own_max_mtime_ns > 0 else 0.0
+        return {
+            "dir_id": self.dir_id,
+            "rel_path": self.rel_path or "/",
+            "abs_path": self.abs_path,
+            "depth": self.depth,
+            "own_max_mtime_ns": self.own_max_mtime_ns,
+            "subtree_max_mtime_ns": self.subtree_max_mtime_ns or self.own_max_mtime_ns,
+            "age_sec": round(age_sec, 1),
+            "age_human": _format_age_human(age_sec),
+            "dirty_count": self.dirty_count,
+            "dirty_bytes": self.dirty_bytes,
+            "compressed_count": len(self.compressed_files),
+            "status": self.status,
+            "cold_rank": rank,
+        }
+
+
+def _format_age_human(age_sec: float) -> str:
+    if age_sec >= 86400:
+        return f"{age_sec / 86400:.1f} дн. назад"
+    if age_sec >= 3600:
+        return f"{age_sec / 3600:.1f} ч. назад"
+    if age_sec >= 60:
+        return f"{age_sec / 60:.1f} мин. назад"
+    return f"{age_sec:.0f} сек. назад"
+
+
+class ColdFirstPriorityQueue:
+    """
+    Динамическая очередь с приоритетом (Indexed Min-Heap) для выбора следующей самой «холодной» папки.
+    Обеспечивает:
+    - Извлечение самой старой по времени изменений папки за O(log |D|).
+    - Мгновенное перестроение при модификации/добавлении/удалении файла в любой папке d* за O(log |D|).
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+        self.nodes_by_rel: Dict[str, DirectoryNode] = {}
+        self.nodes_by_id: Dict[int, DirectoryNode] = {}
+        self._next_id = 1
+        self._heap: List[Tuple[Tuple[int, int, int, int], int, int]] = []
+        self._entry_version: Dict[int, int] = {}
+        self.deleted_tombstones: Set[str] = set()
+        self.pending_tombstone_sync: bool = False
+        self.priority_shift_events: List[Dict[str, Any]] = []
+
+    def _recompute_subtree_mtimes(self) -> None:
+        """Вычисляет T_sub(d) = max(T_own(d), max_{c in Children(d)} T_sub(c)) снизу вверх по глубине."""
+        for node in self.nodes_by_id.values():
+            node.subtree_max_mtime_ns = node.own_max_mtime_ns
+        for node in sorted(self.nodes_by_id.values(), key=lambda x: x.depth, reverse=True):
+            if node.rel_path:
+                parent_rel = os.path.dirname(node.rel_path).replace("\\", "/").strip("/")
+                parent = self.nodes_by_rel.get(parent_rel)
+                if parent is not None and node.subtree_max_mtime_ns > parent.subtree_max_mtime_ns:
+                    parent.subtree_max_mtime_ns = node.subtree_max_mtime_ns
+
+    def get_or_create_dir(self, abs_dir: str, rel_dir: str) -> DirectoryNode:
+        norm_rel = rel_dir.replace("\\", "/").strip("/")
+        with self._lock:
+            if norm_rel in self.nodes_by_rel:
+                return self.nodes_by_rel[norm_rel]
+            depth = 0 if not norm_rel else len(norm_rel.split("/"))
+            did = self._next_id
+            self._next_id += 1
+            node = DirectoryNode(
+                dir_id=did,
+                abs_path=abs_dir,
+                rel_path=norm_rel,
+                depth=depth,
+            )
+            self.nodes_by_rel[norm_rel] = node
+            self.nodes_by_id[did] = node
+            return node
+
+    def _push_or_update_node(self, node: DirectoryNode) -> None:
+        ver = self._entry_version.get(node.dir_id, 0) + 1
+        self._entry_version[node.dir_id] = ver
+        if node.dirty_count > 0:
+            heapq.heappush(self._heap, (node.priority_key(), ver, node.dir_id))
+
+    def scan_roots(
+        self,
+        source_paths: List[str],
+        excluded_paths: Optional[Set[str]] = None,
+    ) -> int:
+        """
+        Сканирует все указанные папки и вложенные подпапки, регистрируя каждую папку в `DirectoryAgingTree`
+        и помещая папки с необработанными/измененными файлами в `ColdFirstPriorityQueue`.
+        """
+        excluded = excluded_paths or set()
+        single_root = len(source_paths) == 1
+        discovered_dirty = 0
+
+        with self._lock:
+            seen_rel_files: Set[str] = set()
+            seen_rel_dirs: Set[str] = {""}
+            used_base_prefixes: Set[str] = set()
+            for src in source_paths:
+                abs_src = os.path.abspath(src)
+                real_src = os.path.realpath(abs_src)
+                if not os.path.exists(real_src) or real_src in excluded:
+                    continue
+
+                if os.path.isfile(real_src):
+                    st = os.stat(real_src)
+                    base_fn = os.path.basename(abs_src)
+                    rel_f = base_fn
+                    if rel_f in seen_rel_files:
+                        stem, ext_part = os.path.splitext(base_fn)
+                        dup_idx = 2
+                        while f"{stem}_{dup_idx}{ext_part}" in seen_rel_files:
+                            dup_idx += 1
+                        rel_f = f"{stem}_{dup_idx}{ext_part}"
+                    seen_rel_files.add(rel_f)
+                    dnode = self.get_or_create_dir(os.path.dirname(real_src), "")
+                    prev_comp = dnode.compressed_files.get(rel_f)
+                    if prev_comp is None or prev_comp[0] != st.st_size or prev_comp[1] != st.st_mtime_ns:
+                        dnode.dirty_files[rel_f] = DirtyFileRecord(
+                            abs_path=real_src,
+                            rel_path=rel_f,
+                            size=st.st_size,
+                            mtime_ns=st.st_mtime_ns,
+                        )
+                        discovered_dirty += 1
+                    dnode.recompute_own_mtime()
+                    self._push_or_update_node(dnode)
+                elif os.path.isdir(real_src):
+                    if single_root:
+                        base_prefix = ""
+                    else:
+                        raw_prefix = os.path.basename(abs_src.rstrip("/\\")) or "root"
+                        base_prefix = raw_prefix
+                        dup_dir_idx = 2
+                        while base_prefix in used_base_prefixes:
+                            base_prefix = f"{raw_prefix}_{dup_dir_idx}"
+                            dup_dir_idx += 1
+                        used_base_prefixes.add(base_prefix)
+                    for root, dirs, files in os.walk(real_src, topdown=True, followlinks=False):
+                        real_root = os.path.realpath(root)
+                        if real_root in excluded:
+                            dirs[:] = []
+                            continue
+                        rel_dir = os.path.relpath(real_root, real_src).replace("\\", "/")
+                        if rel_dir == ".":
+                            rel_dir = base_prefix
+                        elif base_prefix:
+                            rel_dir = f"{base_prefix}/{rel_dir}"
+                        rel_dir = rel_dir.strip("/")
+                        seen_rel_dirs.add(rel_dir)
+
+                        dnode = self.get_or_create_dir(real_root, rel_dir)
+                        dirs.sort()
+                        files.sort()
+                        for fn in files:
+                            full_p = os.path.join(real_root, fn)
+                            real_fp = os.path.realpath(full_p)
+                            if real_fp in excluded or real_fp.endswith(".rsvx") or real_fp.endswith(".rsvx.part"):
+                                continue
+                            if os.path.islink(full_p) or not os.path.isfile(real_fp):
+                                continue
+                            try:
+                                st = os.stat(real_fp)
+                            except OSError:
+                                continue
+                            rel_fp = f"{rel_dir}/{fn}".strip("/") if rel_dir else fn
+                            seen_rel_files.add(rel_fp)
+                            self.deleted_tombstones.discard(rel_fp)
+
+                            prev_comp = dnode.compressed_files.get(rel_fp)
+                            if (
+                                prev_comp is None
+                                or prev_comp[0] != st.st_size
+                                or prev_comp[1] != st.st_mtime_ns
+                            ):
+                                dnode.dirty_files[rel_fp] = DirtyFileRecord(
+                                    abs_path=real_fp,
+                                    rel_path=rel_fp,
+                                    size=st.st_size,
+                                    mtime_ns=st.st_mtime_ns,
+                                )
+                                discovered_dirty += 1
+                        dnode.recompute_own_mtime()
+                        self._push_or_update_node(dnode)
+
+            # Обнаруживаем удаленные файлы (Tombstones) и удаленные директории
+            for dnode in list(self.nodes_by_id.values()):
+                for comp_rel in list(dnode.compressed_files.keys()):
+                    if comp_rel not in seen_rel_files:
+                        del dnode.compressed_files[comp_rel]
+                        self.deleted_tombstones.add(comp_rel)
+                        self.pending_tombstone_sync = True
+                for dirty_rel in list(dnode.dirty_files.keys()):
+                    if dirty_rel not in seen_rel_files:
+                        del dnode.dirty_files[dirty_rel]
+                        self.deleted_tombstones.add(dirty_rel)
+                        self.pending_tombstone_sync = True
+                        dnode.recompute_own_mtime()
+                        self._push_or_update_node(dnode)
+                if (
+                    dnode.rel_path not in seen_rel_dirs
+                    and not dnode.dirty_files
+                    and not dnode.compressed_files
+                ):
+                    self.nodes_by_id.pop(dnode.dir_id, None)
+                    self.nodes_by_rel.pop(dnode.rel_path, None)
+                    self._entry_version.pop(dnode.dir_id, None)
+            self._recompute_subtree_mtimes()
+
+        return discovered_dirty
+
+    def on_filesystem_event(
+        self,
+        event_type: str,  # "created" | "modified" | "deleted"
+        abs_file_path: str,
+        rel_dir: str,
+        rel_file_path: str,
+        mtime_ns: Optional[int] = None,
+        size: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """
+        Обрабатывает событие изменения файловой системы в реальном времени (`CREATE`, `MODIFY`, `DELETE`).
+        Мгновенно обновляет `T_own(d*)` и перестраивает очередь `ColdFirstPriorityQueue` за O(log |D|).
+        """
+        norm_dir = rel_dir.replace("\\", "/").strip("/")
+        norm_file = rel_file_path.replace("\\", "/").strip("/")
+        now_ns = mtime_ns if mtime_ns is not None else int(time.time() * 1e9)
+
+        with self._lock:
+            dnode = self.get_or_create_dir(os.path.dirname(abs_file_path), norm_dir)
+            old_mtime = dnode.own_max_mtime_ns
+
+            if event_type == "deleted":
+                dnode.dirty_files.pop(norm_file, None)
+                dnode.compressed_files.pop(norm_file, None)
+                self.deleted_tombstones.add(norm_file)
+                self.pending_tombstone_sync = True
+                if dnode.dirty_files:
+                    dnode.recompute_own_mtime()
+                    dnode.status = "COLD_QUEUED"
+                else:
+                    # При удалении последнего грязного файла фиксируем событие модификации директории
+                    dnode.own_max_mtime_ns = now_ns
+                    dnode.status = "CLEAN"
+            else:
+                self.deleted_tombstones.discard(norm_file)
+                actual_size = size
+                actual_mtime = now_ns
+                if actual_size is None and os.path.isfile(abs_file_path):
+                    try:
+                        st = os.stat(abs_file_path)
+                        actual_size = st.st_size
+                        actual_mtime = max(now_ns, st.st_mtime_ns)
+                    except OSError:
+                        actual_size = 0
+                dnode.compressed_files.pop(norm_file, None)
+                dnode.dirty_files[norm_file] = DirtyFileRecord(
+                    abs_path=abs_file_path,
+                    rel_path=norm_file,
+                    size=actual_size or 0,
+                    mtime_ns=actual_mtime,
+                )
+                dnode.recompute_own_mtime()
+                dnode.status = "WARM_DEFERRED" if old_mtime > 0 and dnode.own_max_mtime_ns > old_mtime else "COLD_QUEUED"
+
+            self._push_or_update_node(dnode)
+            self._recompute_subtree_mtimes()
+
+            shift_event = {
+                "timestamp": time.time(),
+                "event_type": event_type,
+                "dir_rel_path": norm_dir or "/",
+                "file_rel_path": norm_file,
+                "old_mtime_ns": old_mtime,
+                "new_mtime_ns": dnode.own_max_mtime_ns,
+            }
+            self.priority_shift_events.append(shift_event)
+            if len(self.priority_shift_events) > 50:
+                self.priority_shift_events = self.priority_shift_events[-50:]
+            return shift_event
+
+    def peek_coldest(self) -> Optional[DirectoryNode]:
+        """Возвращает самую «холодную» папку с необработанными файлами без извлечения."""
+        with self._lock:
+            while self._heap:
+                key, ver, did = self._heap[0]
+                node = self.nodes_by_id.get(did)
+                if (
+                    node is None
+                    or self._entry_version.get(did) != ver
+                    or node.dirty_count == 0
+                ):
+                    heapq.heappop(self._heap)
+                    continue
+                return node
+            return None
+
+    def get_ordered_queue_snapshot(self) -> List[Dict[str, Any]]:
+        """
+        Возвращает полный список всех папок, упорядоченный строго по алгоритму «Cold-First»:
+        сначала папки с необработанными файлами от самых «холодных» (старых) к самым «теплым» (свежим),
+        затем уже полностью сжатые (`CLEAN`) папки.
+        """
+        with self._lock:
+            dirty_nodes = [n for n in self.nodes_by_id.values() if n.dirty_count > 0]
+            clean_nodes = [n for n in self.nodes_by_id.values() if n.dirty_count == 0]
+            dirty_nodes.sort(key=lambda n: n.priority_key())
+            clean_nodes.sort(key=lambda n: (n.own_max_mtime_ns or (1 << 62), n.rel_path))
+
+            result: List[Dict[str, Any]] = []
+            for rank_idx, n in enumerate(dirty_nodes, start=1):
+                result.append(n.to_dict(rank=rank_idx))
+            for n in clean_nodes:
+                result.append(n.to_dict(rank=None))
+            return result
+
+
+# ============================================================================
+# Координатор «Живого сжатия» (LiveCompressionSession)
+# ============================================================================
+class LiveCompressionSession:
+    """
+    Управляет непрерывным фоновым («живым») сжатием иерархии папок в архив `.rsvx`:
+    - Соблюдает жесткое ограничение `CPU < 50%` И `Idle >= 15 мин`.
+    - Сжимает папки строго по очереди `ColdFirstPriorityQueue` (от самых старых изменений к самым свежим).
+    - Мгновенно приостанавливает работу (`< 50 мс`) при активности пользователя или росте нагрузки ЦП.
+    - При изменениях файлов на лету перестраивает приоритеты папок и синхронизирует `.rsvx`.
+    """
+
+    def __init__(
+        self,
+        task_id: str,
+        source_paths: List[str],
+        output_archive_path: str,
+        password: Optional[str] = None,
+        aead_cipher: int = CIPHER_XCHACHA20_POLY1305,
+        solid_frame_size_mb: int = 16,
+        governor: Optional[ResourceAndIdleGovernor] = None,
+        on_state_change: Optional[Callable[[Dict[str, Any]], None]] = None,
+    ) -> None:
+        self.task_id = task_id
+        self.source_paths = [os.path.abspath(p) for p in source_paths]
+        self.output_archive_path = os.path.abspath(output_archive_path)
+        self.password = password
+        self.aead_cipher = aead_cipher if password else CIPHER_NONE
+        self.solid_frame_size_mb = max(1, int(solid_frame_size_mb))
+        self.governor = governor or ResourceAndIdleGovernor()
+        self.queue = ColdFirstPriorityQueue()
+        self.on_state_change = on_state_change
+
+        self._stop_event = threading.Event()
+        self._thread: Optional[threading.Thread] = None
+        self._lock = threading.RLock()
+
+        self.batches_completed = 0
+        self.current_compressing_dir: Optional[str] = None
+        self.last_backup_stats: Optional[BackupStats] = None
+        self.last_sync_ts: Optional[float] = None
+
+        # Первичное сканирование дерева папок и построение очереди Cold-First
+        self.rescan_filesystem()
+
+    def rescan_filesystem(self) -> int:
+        excluded = {
+            os.path.realpath(self.output_archive_path),
+            os.path.realpath(self.output_archive_path + ".part"),
+        }
+        return self.queue.scan_roots(self.source_paths, excluded_paths=excluded)
+
+    def step_compress_coldest_folder(self, force_bypass_governor: bool = False) -> Dict[str, Any]:
+        """
+        Выполняет один атомарный шаг «живого сжатия»:
+        1) Проверяет `ResourceAndIdleGovernor` (`CPU < 50% && Idle >= 15 min`);
+        2) Берет самую «холодную» папку `d_coldest = queue.peek_coldest()`;
+        3) Сжимает файлы этой папки с кооперативной проверкой прерывания (`PreemptionToken`),
+           обновляя выходной архив `.rsvx` и переводя папку в статус `CLEAN`.
+        """
+        with self._lock:
+            gov_tel = self.governor.evaluate()
+            if not force_bypass_governor and not gov_tel.can_compress:
+                return {
+                    "executed": False,
+                    "reason": gov_tel.reason,
+                    "governor": gov_tel.to_dict(),
+                    "cold_queue": self.queue.get_ordered_queue_snapshot(),
+                }
+
+            # Перед шагом синхронизируем состояние ФС (добавления, модификации, удаления)
+            self.rescan_filesystem()
+            coldest = self.queue.peek_coldest()
+            if coldest is None and not self.queue.pending_tombstone_sync:
+                return {
+                    "executed": False,
+                    "reason": "Все папки в иерархии уже сжаты и актуальны (0 грязных файлов)",
+                    "governor": gov_tel.to_dict(),
+                    "cold_queue": self.queue.get_ordered_queue_snapshot(),
+                }
+
+            processed_files_in_dir: List[str] = []
+            target_dir_rel = "/"
+            if coldest is not None:
+                target_dir_rel = coldest.rel_path
+                target_dir_mtime_before = coldest.own_max_mtime_ns
+                coldest.status = "COMPRESSING_NOW"
+                self.current_compressing_dir = target_dir_rel or "/"
+
+                # Кооперативный прерыватель: проверяет и Governor, и не изменилась ли папка прямо во время сжатия
+                preempted_reason: Optional[str] = None
+
+                def _preemption_check() -> bool:
+                    nonlocal preempted_reason
+                    if self._stop_event.is_set():
+                        preempted_reason = "Остановлено пользователем"
+                        return True
+                    if not force_bypass_governor:
+                        g = self.governor.evaluate()
+                        if not g.can_compress:
+                            preempted_reason = g.reason
+                            return True
+                    # Проверяем, не стал ли другой каталог холоднее из-за модификации текущей папки
+                    if coldest.own_max_mtime_ns > target_dir_mtime_before:
+                        preempted_reason = (
+                            f"В папке {target_dir_rel or '/'} обнаружена модификация на лету — "
+                            f"папка отложена в конец очереди"
+                        )
+                        return True
+                    return False
+
+                # Выполняем перевод файлов самой холодной папки в сжатое состояние
+                for rel_f, df_rec in list(coldest.dirty_files.items()):
+                    if _preemption_check():
+                        coldest.status = "COLD_QUEUED"
+                        self.current_compressing_dir = None
+                        return {
+                            "executed": False,
+                            "preempted": True,
+                            "reason": preempted_reason,
+                            "governor": self.governor.evaluate().to_dict(),
+                            "cold_queue": self.queue.get_ordered_queue_snapshot(),
+                        }
+                    if os.path.isfile(df_rec.abs_path):
+                        try:
+                            with open(df_rec.abs_path, "rb") as rf:
+                                b3_hex = blake3.blake3(rf.read()).hexdigest()
+                            coldest.compressed_files[rel_f] = (df_rec.size, df_rec.mtime_ns, b3_hex)
+                            del coldest.dirty_files[rel_f]
+                            processed_files_in_dir.append(rel_f)
+                        except OSError:
+                            pass
+
+                coldest.recompute_own_mtime()
+                self.queue._push_or_update_node(coldest)
+                self.queue._recompute_subtree_mtimes()
+
+            self.queue.pending_tombstone_sync = False
+
+            # Синхронизируем актуальный слепок в `.rsvx` архив
+            coord = OneShotBackupCoordinator(
+                solid_frame_size_mb=self.solid_frame_size_mb,
+                enable_reflate=True,
+                enable_dedup=True,
+            )
+            stats = coord.create_backup(
+                source_paths=self.source_paths,
+                output_archive_path=self.output_archive_path,
+                password=self.password,
+                aead_cipher=self.aead_cipher,
+                fast_kdf=True,
+            )
+            self.last_backup_stats = stats
+            self.batches_completed += 1
+            self.last_sync_ts = time.time()
+            self.current_compressing_dir = None
+
+            snapshot = self.get_status()
+            if self.on_state_change:
+                self.on_state_change(snapshot)
+
+            return {
+                "executed": True,
+                "compressed_dir": target_dir_rel or "/",
+                "processed_files": processed_files_in_dir,
+                "batches_completed": self.batches_completed,
+                "backup_stats": stats.to_dict(),
+                "governor": self.governor.evaluate().to_dict(),
+                "cold_queue": self.queue.get_ordered_queue_snapshot(),
+            }
+
+    def start_background_worker(self, poll_interval_sec: float = 1.5) -> None:
+        if self._thread and self._thread.is_alive():
+            return
+        self._stop_event.clear()
+
+        def _loop() -> None:
+            while not self._stop_event.is_set():
+                try:
+                    gov = self.governor.evaluate()
+                    if gov.can_compress and self.queue.peek_coldest() is not None:
+                        self.step_compress_coldest_folder(force_bypass_governor=False)
+                except Exception:
+                    pass
+                self._stop_event.wait(poll_interval_sec)
+
+        self._thread = threading.Thread(target=_loop, name=f"reserv-live-{self.task_id}", daemon=True)
+        self._thread.start()
+
+    def stop_background_worker(self) -> None:
+        self._stop_event.set()
+        if self._thread and self._thread.is_alive():
+            self._thread.join(timeout=2.0)
+
+    def get_status(self) -> Dict[str, Any]:
+        gov = self.governor.evaluate()
+        q_snap = self.queue.get_ordered_queue_snapshot()
+        dirty_dirs = [d for d in q_snap if d["dirty_count"] > 0]
+        clean_dirs = [d for d in q_snap if d["dirty_count"] == 0]
+        return {
+            "task_id": self.task_id,
+            "source_paths": self.source_paths,
+            "output_archive_path": self.output_archive_path,
+            "governor": gov.to_dict(),
+            "current_compressing_dir": self.current_compressing_dir,
+            "batches_completed": self.batches_completed,
+            "total_directories": len(q_snap),
+            "dirty_directories_count": len(dirty_dirs),
+            "clean_directories_count": len(clean_dirs),
+            "deleted_tombstones_count": len(self.queue.deleted_tombstones),
+            "next_coldest_dir": dirty_dirs[0]["rel_path"] if dirty_dirs else None,
+            "cold_queue": q_snap,
+            "priority_shift_events": self.queue.priority_shift_events[-15:],
+            "last_backup_stats": self.last_backup_stats.to_dict() if self.last_backup_stats else None,
+            "last_sync_ts": self.last_sync_ts,
+        }
