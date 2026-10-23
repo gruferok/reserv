@@ -609,6 +609,7 @@ class LiveCompressionSession:
         solid_frame_size_mb: int = 16,
         governor: Optional[ResourceAndIdleGovernor] = None,
         on_state_change: Optional[Callable[[Dict[str, Any]], None]] = None,
+        on_progress: Optional[Callable[[str, float, Dict[str, Any]], None]] = None,
     ) -> None:
         self.task_id = task_id
         self.source_paths = [os.path.abspath(p) for p in source_paths]
@@ -619,6 +620,7 @@ class LiveCompressionSession:
         self.governor = governor or ResourceAndIdleGovernor()
         self.queue = ColdFirstPriorityQueue()
         self.on_state_change = on_state_change
+        self.on_progress = on_progress
 
         self._stop_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
@@ -732,13 +734,19 @@ class LiveCompressionSession:
                 enable_reflate=True,
                 enable_dedup=True,
             )
-            stats = coord.create_backup(
-                source_paths=self.source_paths,
-                output_archive_path=self.output_archive_path,
-                password=self.password,
-                aead_cipher=self.aead_cipher,
-                fast_kdf=True,
-            )
+            try:
+                stats = coord.create_backup(
+                    source_paths=self.source_paths,
+                    output_archive_path=self.output_archive_path,
+                    password=self.password,
+                    aead_cipher=self.aead_cipher,
+                    fast_kdf=True,
+                    progress_cb=self.on_progress,
+                )
+            except Exception:
+                if self.on_progress:
+                    self.on_progress("error", 0.0, {})
+                raise
             self.last_backup_stats = stats
             self.batches_completed += 1
             self.last_sync_ts = time.time()
@@ -770,16 +778,19 @@ class LiveCompressionSession:
                     if gov.can_compress and self.queue.peek_coldest() is not None:
                         self.step_compress_coldest_folder(force_bypass_governor=False)
                 except Exception:
-                    pass
+                    if self.on_progress:
+                        self.on_progress("error", 0.0, {})
                 self._stop_event.wait(poll_interval_sec)
 
         self._thread = threading.Thread(target=_loop, name=f"reserv-live-{self.task_id}", daemon=True)
         self._thread.start()
 
-    def stop_background_worker(self) -> None:
+    def stop_background_worker(self, timeout_sec: Optional[float] = 2.0) -> bool:
+        """Останавливает polling worker; возвращает False, если он не завершился за timeout."""
         self._stop_event.set()
         if self._thread and self._thread.is_alive():
-            self._thread.join(timeout=2.0)
+            self._thread.join(timeout=timeout_sec)
+        return not (self._thread and self._thread.is_alive())
 
     def get_status(self) -> Dict[str, Any]:
         gov = self.governor.evaluate()

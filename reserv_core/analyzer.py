@@ -6,8 +6,12 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass, field
+import threading
+from collections import OrderedDict
+from dataclasses import dataclass, field, replace
 from typing import Any, Dict, List, Optional, Tuple
+
+import blake3
 
 from reserv_core.codecs import CANONICAL_CHAINS, execute_pipeline_forward
 from reserv_core.native_bridge import extract_features_24
@@ -263,8 +267,20 @@ class IntelligentContentAnalyzer:
     Гибридный маршрутизатор цепочек сжатия (Stage 1 RuleGuard -> Stage 2 GBDT -> Stage 3 Micro-Trial).
     """
 
-    def __init__(self, enable_micro_trial: bool = True) -> None:
+    def __init__(self, enable_micro_trial: bool = True, cache_max_entries: int = 512) -> None:
         self.enable_micro_trial = enable_micro_trial
+        self.cache_max_entries = max(0, int(cache_max_entries))
+        self._analysis_cache: OrderedDict[Tuple[bytes, str, bool], FileAnalysisResult] = OrderedDict()
+        self._cache_lock = threading.RLock()
+        self.cache_hits = 0
+        self.cache_misses = 0
+
+    def clear_cache(self) -> None:
+        """Очищает ограниченный LRU-кэш результатов анализа контента."""
+        with self._cache_lock:
+            self._analysis_cache.clear()
+            self.cache_hits = 0
+            self.cache_misses = 0
 
     def analyze_bytes(
         self,
@@ -281,6 +297,19 @@ class IntelligentContentAnalyzer:
             ext = ".tar.bz2"
         elif lower_name.endswith(".tar.xz"):
             ext = ".tar.xz"
+
+        cache_key: Optional[Tuple[bytes, str, bool]] = None
+        if self.cache_max_entries:
+            # Ключ по полному содержимому исключает ошибочное повторное использование
+            # результатов после изменения файла при совпавших размере/mtime.
+            cache_key = (blake3.blake3(data).digest(), ext, self.enable_micro_trial)
+            with self._cache_lock:
+                cached = self._analysis_cache.get(cache_key)
+                if cached is not None:
+                    self._analysis_cache.move_to_end(cache_key)
+                    self.cache_hits += 1
+                    return replace(cached, path=file_path, rel_path=rel, features=list(cached.features))
+                self.cache_misses += 1
 
         sampled = sample_three_windows(data, window_bytes=32768)
         magic_family = detect_magic_family(data[:512], ext)
@@ -383,7 +412,7 @@ class IntelligentContentAnalyzer:
                 selected_chain = c1
 
         chain_code_name = CANONICAL_CHAINS[selected_chain]["code_name"]
-        return FileAnalysisResult(
+        result = FileAnalysisResult(
             path=file_path,
             rel_path=rel,
             size=len(data),
@@ -396,6 +425,13 @@ class IntelligentContentAnalyzer:
             extension=ext,
             magic_family=magic_family,
         )
+        if cache_key is not None:
+            with self._cache_lock:
+                self._analysis_cache[cache_key] = result
+                self._analysis_cache.move_to_end(cache_key)
+                while len(self._analysis_cache) > self.cache_max_entries:
+                    self._analysis_cache.popitem(last=False)
+        return result
 
 
 @dataclass
