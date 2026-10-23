@@ -15,15 +15,19 @@ from __future__ import annotations
 import gzip
 import io
 import os
+import subprocess
+import sys
 import tarfile
 import time
 import zlib
 import zipfile
+from pathlib import Path
 
 import blake3
 import pytest
 from fastapi.testclient import TestClient
 
+import reserv_core.analyzer as analyzer_module
 from reserv_core.analyzer import IntelligentContentAnalyzer, SimilaritySolidClusterer
 from reserv_core.codecs import (
     CANONICAL_CHAINS,
@@ -98,8 +102,98 @@ from reserv_core.prefilters import (
     zero_run_inverse,
 )
 from reserv_core.reflate import deconstruct_container, reconstruct_container
+from reserv_core import server as server_module
 from reserv_core.server import app
-from reserv_core.storage import _make_valid_png, _make_valid_stereo_wav
+from reserv_core.storage import TaskStorage, _make_valid_png, _make_valid_stereo_wav
+
+
+def test_analyzer_lru_cache_uses_content_and_format_context(monkeypatch) -> None:
+    analyzer = IntelligentContentAnalyzer(enable_micro_trial=False, cache_max_entries=1)
+    original_extract = analyzer_module.extract_features_24
+    calls = 0
+
+    def counted_extract(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return original_extract(*args, **kwargs)
+
+    monkeypatch.setattr(analyzer_module, "extract_features_24", counted_extract)
+    data = (b"repeatable source text with enough structure\n" * 256)
+    first = analyzer.analyze_bytes(data, file_path="/old/first.txt")
+    second = analyzer.analyze_bytes(data, file_path="/new/second.txt")
+
+    assert calls == 1
+    assert (first.path, first.rel_path) == ("/old/first.txt", "first.txt")
+    assert (second.path, second.rel_path) == ("/new/second.txt", "second.txt")
+    assert second.selected_chain == first.selected_chain
+    assert analyzer.cache_hits == 1
+    assert analyzer.cache_misses == 1
+
+    # Расширение влияет на RuleGuard/маршрутизацию: нельзя переиспользовать результат
+    # для другого формата даже при совпадающих байтах.
+    analyzer.analyze_bytes(data, file_path="/new/third.csv")
+    assert calls == 2
+    assert analyzer.cache_misses == 2
+    assert len(analyzer._analysis_cache) == 1  # лимит работает по LRU
+
+    changed = data + b"modified"
+    changed_result = analyzer.analyze_bytes(changed, file_path="/new/third.csv")
+    assert calls == 3
+    assert changed_result.size == len(changed)
+    assert analyzer.cache_misses == 3
+
+
+def test_app_and_cli_paths_are_independent_of_launch_directory(tmp_path, monkeypatch) -> None:
+    repo_root = Path(__file__).resolve().parents[1]
+    monkeypatch.chdir(tmp_path)
+
+    assert Path(server_module.REPO_ROOT) == repo_root
+    assert Path(server_module.UI_HTML_PATH).is_file()
+    assert Path(server_module.DB_PATH).parent == repo_root / "workspace_data"
+    page = TestClient(app).get("/")
+    assert page.status_code == 200
+    assert "RESERV" in page.text
+
+    # A symlink invocation from another directory must still resolve the real checkout.
+    cli_link = tmp_path / "reserv-cli"
+    try:
+        cli_link.symlink_to(repo_root / "bin" / "reserv")
+    except (OSError, NotImplementedError):
+        pytest.skip("Symlink creation is unavailable on this platform")
+    result = subprocess.run(
+        [sys.executable, str(cli_link), "--help"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "usage: reserv" in result.stdout
+
+    # Runtime data can be redirected to writable storage independently of the checkout.
+    configured_data_dir = tmp_path / "reserv-runtime-data"
+    child_env = os.environ.copy()
+    child_env["PYTHONPATH"] = str(repo_root)
+    child_env["RESERV_DATA_DIR"] = str(configured_data_dir)
+    child_env["SKIP_BOOTSTRAP"] = "1"
+    path_probe = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "from reserv_core.server import WORKSPACE_DATA_DIR, DB_PATH; "
+            "print(WORKSPACE_DATA_DIR); print(DB_PATH)",
+        ],
+        cwd=tmp_path,
+        env=child_env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert path_probe.returncode == 0, path_probe.stderr
+    assert path_probe.stdout.splitlines() == [
+        str(configured_data_dir),
+        str(configured_data_dir / "reserv_state.sqlite3"),
+    ]
 
 
 def test_native_cpp20_transforms_bijectivity() -> None:
@@ -418,7 +512,11 @@ def test_live_compression_20_folders_cold_first_and_governor(tmp_path) -> None:
     assert dirty_only[-1]["rel_path"] == "folder_02/sub_a"
 
 
-def test_fastapi_server_endpoints(tmp_path) -> None:
+def test_fastapi_server_endpoints(tmp_path, monkeypatch) -> None:
+    # TestClient без context manager не запускает startup lifespan. Явно выполняем
+    # штатный demo-bootstrap, чтобы тест не зависел от локального workspace_data.
+    monkeypatch.delenv("SKIP_BOOTSTRAP", raising=False)
+    server_module._bootstrap_initial_demo_runs()
     client = TestClient(app)
 
     r_ov = client.get("/api/v1/system/overview")
@@ -453,6 +551,117 @@ def test_fastapi_server_endpoints(tmp_path) -> None:
     )
     assert r_rest.status_code == 200
     assert r_rest.json()["restore_stats"]["restored_files"] >= 8
+
+
+def test_progress_snapshot_filters_metadata_and_clamps_fraction(monkeypatch) -> None:
+    monkeypatch.setattr(server_module, "task_progress", {})
+    server_module._publish_task_progress(
+        "task-progress-test",
+        "analyzing",
+        1.7,
+        {"analyzed_files": 3, "total_files": 8, "source_path": "/private/source"},
+    )
+    snapshot = server_module._snapshot_task_progress()["task-progress-test"]
+    assert snapshot["progress"] == 1.0
+    assert snapshot["status"] == "RUNNING"
+    assert snapshot["details"] == {"analyzed_files": 3, "total_files": 8}
+
+
+def test_oneshot_progress_is_published_over_websocket(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(server_module, "storage", TaskStorage(str(tmp_path / "progress.sqlite3")))
+    monkeypatch.setattr(server_module, "live_sessions", {})
+    monkeypatch.setattr(server_module, "task_progress", {})
+
+    source = tmp_path / "progress-source"
+    source.mkdir()
+    (source / "notes.txt").write_text("progress telemetry test\n" * 50, encoding="utf-8")
+    client = TestClient(app)
+    created = client.post(
+        "/api/v1/tasks",
+        json={
+            "name": "One-Shot progress integration test",
+            "task_mode": "ONE_SHOT_MAX",
+            "source_paths": [str(source)],
+            "output_archive_path": str(tmp_path / "progress.rsvx"),
+        },
+    )
+    assert created.status_code == 200
+    task_id = created.json()["task"]["id"]
+    duplicate_path = client.post(
+        "/api/v1/tasks",
+        json={
+            "name": "Duplicate output path should be rejected",
+            "task_mode": "ONE_SHOT_MAX",
+            "source_paths": [str(source)],
+            "output_archive_path": str(tmp_path / "progress.rsvx"),
+        },
+    )
+    assert duplicate_path.status_code == 409
+
+    # Повторный запуск и destructive/control-запросы не должны пересекаться с активной записью.
+    assert server_module._reserve_task_run(task_id)
+    assert client.post(f"/api/v1/tasks/{task_id}/start").status_code == 409
+    assert client.post(f"/api/v1/tasks/{task_id}/pause").status_code == 409
+    assert client.delete(f"/api/v1/tasks/{task_id}").status_code == 409
+    server_module._release_task_run(task_id)
+
+    started = client.post(f"/api/v1/tasks/{task_id}/start")
+    assert started.status_code == 200
+    progress = server_module._snapshot_task_progress()[task_id]
+    assert progress["status"] == "COMPLETED"
+    assert progress["phase"] == "completed"
+    assert progress["progress"] == 1.0
+
+    with client.websocket_connect("/api/v1/ws/events") as websocket:
+        tick = websocket.receive_json()
+        assert tick["type"] == "telemetry_tick"
+        assert tick["task_progress"][task_id]["status"] == "COMPLETED"
+        assert tick["task_progress"][task_id]["progress"] == 1.0
+
+    deleted = client.delete(f"/api/v1/tasks/{task_id}")
+    assert deleted.status_code == 200
+    assert task_id not in server_module._snapshot_task_progress()
+
+
+def test_live_task_pause_and_resume_rest_api(tmp_path, monkeypatch) -> None:
+    # Изолируем персистентное хранилище и in-memory сессии от демонстрационных задач.
+    monkeypatch.setattr(server_module, "storage", TaskStorage(str(tmp_path / "tasks.sqlite3")))
+    monkeypatch.setattr(server_module, "live_sessions", {})
+
+    source = tmp_path / "empty-live-source"
+    source.mkdir()
+    client = TestClient(app)
+    created = client.post(
+        "/api/v1/tasks",
+        json={
+            "name": "Pause/resume API test",
+            "task_mode": "LIVE_CONTINUOUS",
+            "source_paths": [str(source)],
+            "output_archive_path": str(tmp_path / "live-test.rsvx"),
+        },
+    )
+    assert created.status_code == 200
+    task_id = created.json()["task"]["id"]
+
+    try:
+        started = client.post(f"/api/v1/tasks/{task_id}/start")
+        assert started.status_code == 200
+        session = server_module.live_sessions[task_id]
+        assert session._thread is not None and session._thread.is_alive()
+
+        paused = client.post(f"/api/v1/tasks/{task_id}/pause")
+        assert paused.status_code == 200
+        assert paused.json()["task"]["status"] == "PAUSED"
+        assert session._thread is not None and not session._thread.is_alive()
+        assert server_module._snapshot_task_progress()[task_id]["status"] == "PAUSED"
+
+        resumed = client.post(f"/api/v1/tasks/{task_id}/resume")
+        assert resumed.status_code == 200
+        assert resumed.json()["task"]["status"] == "ACTIVE_MONITORING"
+        assert session._thread is not None and session._thread.is_alive()
+        assert server_module._snapshot_task_progress()[task_id]["status"] == "WAITING"
+    finally:
+        client.delete(f"/api/v1/tasks/{task_id}")
 
 
 def test_code_review_adversarial_edge_cases(tmp_path) -> None:

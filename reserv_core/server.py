@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import threading
 import time
 from typing import Any, Dict, List, Optional
 
@@ -27,7 +28,16 @@ from reserv_core.live_engine import LiveCompressionSession, ResourceAndIdleGover
 from reserv_core.storage import TaskStorage, ensure_demo_workspace
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-WORKSPACE_DATA_DIR = os.path.join(REPO_ROOT, "workspace_data")
+_configured_data_dir = os.environ.get("RESERV_DATA_DIR")
+if _configured_data_dir:
+    _configured_data_dir = os.path.expandvars(os.path.expanduser(_configured_data_dir))
+    WORKSPACE_DATA_DIR = os.path.abspath(
+        _configured_data_dir
+        if os.path.isabs(_configured_data_dir)
+        else os.path.join(REPO_ROOT, _configured_data_dir)
+    )
+else:
+    WORKSPACE_DATA_DIR = os.path.join(REPO_ROOT, "workspace_data")
 DB_PATH = os.path.join(WORKSPACE_DATA_DIR, "reserv_state.sqlite3")
 UI_HTML_PATH = os.path.join(REPO_ROOT, "ui", "index.html")
 
@@ -41,6 +51,113 @@ global_governor = ResourceAndIdleGovernor(
 )
 live_sessions: Dict[str, LiveCompressionSession] = {}
 ws_clients: List[WebSocket] = []
+task_progress: Dict[str, Dict[str, Any]] = {}
+_task_progress_lock = threading.RLock()
+_active_task_runs: set[str] = set()
+_active_task_runs_lock = threading.Lock()
+_TASK_PROGRESS_LIMIT = 512
+_PROGRESS_DETAIL_FIELDS = {
+    "discovered_files",
+    "discovered_dirs",
+    "analyzed_files",
+    "total_files",
+    "completed_frames",
+    "total_frames",
+    "unpacked_frames",
+    "restored_files",
+}
+
+
+def _publish_task_progress(
+    task_id: str,
+    phase: str,
+    progress: float,
+    details: Optional[Dict[str, Any]] = None,
+    status: Optional[str] = None,
+) -> None:
+    """Записывает компактный безопасный снимок, допускающий вызов из worker-потоков."""
+    phase = str(phase)[:40]
+    fraction = min(1.0, max(0.0, float(progress)))
+    clean_details = {
+        key: int(value)
+        for key, value in (details or {}).items()
+        if key in _PROGRESS_DETAIL_FIELDS and isinstance(value, (int, float))
+    }
+    inferred_status = status or (
+        "COMPLETED" if phase == "completed" else "ERROR" if phase == "error" else "RUNNING"
+    )
+    snapshot = {
+        "task_id": task_id,
+        "status": inferred_status,
+        "phase": phase,
+        "progress": fraction,
+        "details": clean_details,
+        "updated_at": time.time(),
+    }
+    with _task_progress_lock:
+        task_progress[task_id] = snapshot
+        while len(task_progress) > _TASK_PROGRESS_LIMIT:
+            removable_id = next(
+                (
+                    old_id
+                    for old_id, old in task_progress.items()
+                    if old_id != task_id and old.get("status") in {"COMPLETED", "ERROR", "PAUSED"}
+                ),
+                None,
+            )
+            if removable_id is None:
+                removable_id = next((old_id for old_id in task_progress if old_id != task_id), task_id)
+            task_progress.pop(removable_id, None)
+
+
+def _snapshot_task_progress() -> Dict[str, Dict[str, Any]]:
+    with _task_progress_lock:
+        return {
+            task_id: {**progress, "details": dict(progress.get("details", {}))}
+            for task_id, progress in task_progress.items()
+        }
+
+
+def _task_progress_callback(
+    task_id: str, phase: str, fraction: float, details: Dict[str, Any]
+) -> None:
+    _publish_task_progress(task_id, phase, fraction, details)
+    if phase == "error":
+        storage.update_task(task_id, {"status": "ERROR"})
+
+
+def _reserve_task_run(task_id: str) -> bool:
+    with _active_task_runs_lock:
+        if task_id in _active_task_runs:
+            return False
+        _active_task_runs.add(task_id)
+        return True
+
+
+def _release_task_run(task_id: str) -> None:
+    with _active_task_runs_lock:
+        _active_task_runs.discard(task_id)
+
+
+def _is_task_run_active(task_id: str) -> bool:
+    with _active_task_runs_lock:
+        return task_id in _active_task_runs
+
+
+def _canonical_archive_path(path: str) -> str:
+    return os.path.normcase(os.path.realpath(os.path.abspath(path)))
+
+
+def _ensure_unique_archive_path(path: str, exclude_task_id: Optional[str] = None) -> None:
+    canonical = _canonical_archive_path(path)
+    for existing in storage.list_tasks():
+        if existing["id"] == exclude_task_id:
+            continue
+        if _canonical_archive_path(existing["output_archive_path"]) == canonical:
+            raise HTTPException(
+                status_code=409,
+                detail="Этот путь архива уже назначен другой задаче",
+            )
 
 
 app = FastAPI(
@@ -67,6 +184,9 @@ def _get_or_create_live_session(task_dict: Dict[str, Any]) -> LiveCompressionSes
             aead_cipher=cipher_map.get(task_dict.get("aead_cipher", ""), CIPHER_XCHACHA20_POLY1305),
             solid_frame_size_mb=int(task_dict.get("solid_block_size_mb", 16)),
             governor=global_governor,
+            on_progress=lambda phase, fraction, details: _task_progress_callback(
+                tid, phase, fraction, details
+            ),
         )
         live_sessions[tid] = sess
     return live_sessions[tid]
@@ -247,6 +367,7 @@ async def list_tasks() -> Dict[str, Any]:
 
 @app.post("/api/v1/tasks")
 async def create_task(req: CreateTaskRequest) -> Dict[str, Any]:
+    _ensure_unique_archive_path(req.output_archive_path)
     for sp in req.source_paths:
         if not os.path.exists(os.path.abspath(sp)):
             raise HTTPException(status_code=400, detail=f"Исходный путь не существует: {sp}")
@@ -270,6 +391,10 @@ async def create_task(req: CreateTaskRequest) -> Dict[str, Any]:
 @app.patch("/api/v1/tasks/{task_id}")
 async def update_task(task_id: str, req: UpdateTaskRequest) -> Dict[str, Any]:
     updates = {k: v for k, v in req.model_dump().items() if v is not None}
+    if _is_task_run_active(task_id):
+        raise HTTPException(status_code=409, detail="Нельзя изменить задачу во время текущего шага")
+    if "output_archive_path" in updates:
+        _ensure_unique_archive_path(updates["output_archive_path"], exclude_task_id=task_id)
     if "source_paths" in updates:
         for sp in updates["source_paths"]:
             if not os.path.exists(os.path.abspath(sp)):
@@ -278,7 +403,7 @@ async def update_task(task_id: str, req: UpdateTaskRequest) -> Dict[str, Any]:
     if not updated:
         raise HTTPException(status_code=404, detail="Задача не найдена")
     if task_id in live_sessions:
-        live_sessions[task_id].stop_background_worker()
+        await asyncio.to_thread(live_sessions[task_id].stop_background_worker, None)
         live_sessions.pop(task_id, None)
     if updated["task_mode"] == "LIVE_CONTINUOUS":
         updated["live_status"] = _get_or_create_live_session(updated).get_status()
@@ -290,12 +415,16 @@ async def delete_task(
     task_id: str,
     delete_archive_file: bool = Query(False),
 ) -> Dict[str, Any]:
+    if _is_task_run_active(task_id):
+        raise HTTPException(status_code=409, detail="Нельзя удалить задачу во время текущего шага")
     if task_id in live_sessions:
-        live_sessions[task_id].stop_background_worker()
+        await asyncio.to_thread(live_sessions[task_id].stop_background_worker, None)
         live_sessions.pop(task_id, None)
     ok = storage.delete_task(task_id, delete_archive_file=delete_archive_file)
     if not ok:
         raise HTTPException(status_code=404, detail="Задача не найдена")
+    with _task_progress_lock:
+        task_progress.pop(task_id, None)
     return {"deleted": True, "task_id": task_id}
 
 
@@ -304,79 +433,106 @@ async def start_task(task_id: str) -> Dict[str, Any]:
     task = storage.get_task(task_id)
     if not task:
         raise HTTPException(status_code=404, detail="Задача не найдена")
+    _ensure_unique_archive_path(task["output_archive_path"], exclude_task_id=task_id)
 
-    pwd = storage.get_internal_password(task_id)
-    cipher_map = {
-        "XCHACHA20_POLY1305": CIPHER_XCHACHA20_POLY1305,
-        "AES256_GCM": CIPHER_AES256_GCM,
-        "NONE": CIPHER_NONE,
-    }
-    cipher_id = cipher_map.get(task.get("aead_cipher", ""), CIPHER_XCHACHA20_POLY1305)
+    if not _reserve_task_run(task_id):
+        raise HTTPException(status_code=409, detail="Задача уже выполняется")
+    try:
+        pwd = storage.get_internal_password(task_id)
+        cipher_map = {
+            "XCHACHA20_POLY1305": CIPHER_XCHACHA20_POLY1305,
+            "AES256_GCM": CIPHER_AES256_GCM,
+            "NONE": CIPHER_NONE,
+        }
+        cipher_id = cipher_map.get(task.get("aead_cipher", ""), CIPHER_XCHACHA20_POLY1305)
 
-    if task["task_mode"] == "ONE_SHOT_MAX":
-        storage.update_task(task_id, {"status": "RUNNING"})
-        try:
-            coord = OneShotBackupCoordinator(
-                solid_frame_size_mb=task.get("solid_block_size_mb", 16),
-                enable_reflate=True,
-                enable_dedup=True,
-            )
-            stats = coord.create_backup(
-                source_paths=task["source_paths"],
-                output_archive_path=task["output_archive_path"],
-                password=pwd,
-                aead_cipher=cipher_id if pwd else CIPHER_NONE,
-                fast_kdf=True,
-            )
-            updated = storage.update_task(
-                task_id,
-                {"status": "COMPLETED", "last_stats": stats.to_dict()},
-            )
-            dom_chain = (
-                max(stats.chain_distribution.items(), key=lambda kv: kv[1])[0]
-                if stats.chain_distribution
-                else "CHAIN_01"
-            )
-            storage.record_task_run(
-                task_id=task_id,
-                uncompressed_bytes=stats.uncompressed_bytes,
-                compressed_bytes=stats.compressed_bytes,
-                compression_ratio=stats.compression_ratio,
-                files_processed=stats.total_files,
-                dominant_chain_id=dom_chain,
-                status="COMPLETED",
-                details=stats.to_dict(),
-            )
-            return {"task": updated, "backup_stats": stats.to_dict()}
-        except Exception as e:
-            storage.update_task(task_id, {"status": "ERROR"})
-            raise HTTPException(status_code=500, detail=str(e))
-    else:
-        sess = _get_or_create_live_session(task)
-        sess.start_background_worker(poll_interval_sec=1.5)
-        step_res = sess.step_compress_coldest_folder(force_bypass_governor=False)
-        if sess.last_backup_stats:
-            storage.update_task(
-                task_id,
-                {"status": "ACTIVE_MONITORING", "last_stats": sess.last_backup_stats.to_dict()},
-            )
+        if task["task_mode"] == "ONE_SHOT_MAX":
+            storage.update_task(task_id, {"status": "RUNNING"})
+            _publish_task_progress(task_id, "starting", 0.0)
+            try:
+                coord = OneShotBackupCoordinator(
+                    solid_frame_size_mb=task.get("solid_block_size_mb", 16),
+                    enable_reflate=True,
+                    enable_dedup=True,
+                )
+                stats = await asyncio.to_thread(
+                    coord.create_backup,
+                    source_paths=task["source_paths"],
+                    output_archive_path=task["output_archive_path"],
+                    password=pwd,
+                    aead_cipher=cipher_id if pwd else CIPHER_NONE,
+                    fast_kdf=True,
+                    progress_cb=lambda phase, fraction, details: _task_progress_callback(
+                        task_id, phase, fraction, details
+                    ),
+                )
+                _publish_task_progress(task_id, "completed", 1.0, status="COMPLETED")
+                updated = storage.update_task(
+                    task_id,
+                    {"status": "COMPLETED", "last_stats": stats.to_dict()},
+                )
+                dom_chain = (
+                    max(stats.chain_distribution.items(), key=lambda kv: kv[1])[0]
+                    if stats.chain_distribution
+                    else "CHAIN_01"
+                )
+                storage.record_task_run(
+                    task_id=task_id,
+                    uncompressed_bytes=stats.uncompressed_bytes,
+                    compressed_bytes=stats.compressed_bytes,
+                    compression_ratio=stats.compression_ratio,
+                    files_processed=stats.total_files,
+                    dominant_chain_id=dom_chain,
+                    status="COMPLETED",
+                    details=stats.to_dict(),
+                )
+                return {"task": updated, "backup_stats": stats.to_dict()}
+            except Exception as e:
+                _publish_task_progress(task_id, "error", 0.0, status="ERROR")
+                storage.update_task(task_id, {"status": "ERROR"})
+                raise HTTPException(status_code=500, detail=str(e))
         else:
-            storage.update_task(task_id, {"status": "ACTIVE_MONITORING"})
-        updated = storage.get_task(task_id)
-        if updated:
-            updated["live_status"] = sess.get_status()
-        return {"task": updated, "step_result": step_res}
+            sess = _get_or_create_live_session(task)
+            _publish_task_progress(task_id, "waiting", 0.0, status="WAITING")
+            sess.start_background_worker(poll_interval_sec=1.5)
+            step_res = await asyncio.to_thread(
+                sess.step_compress_coldest_folder, force_bypass_governor=False
+            )
+            if sess.last_backup_stats:
+                storage.update_task(
+                    task_id,
+                    {"status": "ACTIVE_MONITORING", "last_stats": sess.last_backup_stats.to_dict()},
+                )
+            else:
+                storage.update_task(task_id, {"status": "ACTIVE_MONITORING"})
+            updated = storage.get_task(task_id)
+            if updated:
+                updated["live_status"] = sess.get_status()
+            return {"task": updated, "step_result": step_res}
 
+    finally:
+        _release_task_run(task_id)
 
 @app.post("/api/v1/tasks/{task_id}/pause")
 async def pause_task(task_id: str) -> Dict[str, Any]:
     task = storage.get_task(task_id)
     if not task:
         raise HTTPException(status_code=404, detail="Задача не найдена")
+    if _is_task_run_active(task_id):
+        raise HTTPException(status_code=409, detail="Задача ещё выполняет текущий шаг")
     if task_id in live_sessions:
-        live_sessions[task_id].stop_background_worker()
+        await asyncio.to_thread(live_sessions[task_id].stop_background_worker, None)
     updated = storage.update_task(task_id, {"status": "PAUSED"})
     if updated and updated["task_mode"] == "LIVE_CONTINUOUS":
+        current = _snapshot_task_progress().get(task_id)
+        if current and current.get("status") in {"RUNNING", "WAITING"}:
+            _publish_task_progress(
+                task_id,
+                current.get("phase", "paused"),
+                current.get("progress", 0.0),
+                current.get("details", {}),
+                status="PAUSED",
+            )
         updated["live_status"] = _get_or_create_live_session(updated).get_status()
     return {"task": updated}
 
@@ -390,6 +546,7 @@ async def resume_task(task_id: str) -> Dict[str, Any]:
     updated = storage.update_task(task_id, {"status": status_target})
     if updated and updated["task_mode"] == "LIVE_CONTINUOUS":
         sess = _get_or_create_live_session(updated)
+        _publish_task_progress(task_id, "waiting", 0.0, status="WAITING")
         sess.start_background_worker(poll_interval_sec=1.5)
         updated["live_status"] = sess.get_status()
     return {"task": updated}
@@ -417,7 +574,11 @@ async def step_compress_coldest(
     if not task:
         raise HTTPException(status_code=404, detail="Задача не найдена")
     sess = _get_or_create_live_session(task)
-    res = sess.step_compress_coldest_folder(force_bypass_governor=force_bypass_governor)
+    _publish_task_progress(task_id, "waiting", 0.0, status="WAITING")
+    res = await asyncio.to_thread(
+        sess.step_compress_coldest_folder,
+        force_bypass_governor=force_bypass_governor,
+    )
     if sess.last_backup_stats:
         storage.update_task(
             task_id,
@@ -672,9 +833,10 @@ async def websocket_telemetry(ws: WebSocket) -> None:
                     "timestamp": time.time(),
                     "governor": gov,
                     "live_sessions": live_summaries,
+                    "task_progress": _snapshot_task_progress(),
                 }
             )
-            await asyncio.sleep(2.0)
+            await asyncio.sleep(1.0)
     except WebSocketDisconnect:
         pass
     finally:

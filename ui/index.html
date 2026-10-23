@@ -297,6 +297,70 @@
       font-size: 12px;
     }
 
+    .task-progress {
+      margin-top: 12px;
+      padding: 10px 12px;
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      background: rgba(14, 21, 37, 0.62);
+    }
+
+    .task-progress[hidden] {
+      display: none;
+    }
+
+    .task-progress-header {
+      display: flex;
+      justify-content: space-between;
+      gap: 12px;
+      align-items: baseline;
+      margin-bottom: 7px;
+      font-size: 12px;
+    }
+
+    .task-progress-label {
+      color: var(--text-primary);
+      font-weight: 650;
+    }
+
+    .task-progress-meta {
+      color: var(--text-secondary);
+      text-align: right;
+    }
+
+    .task-progress-track {
+      height: 8px;
+      overflow: hidden;
+      border-radius: 999px;
+      background: #09101d;
+      border: 1px solid rgba(148, 163, 184, 0.2);
+    }
+
+    .task-progress-fill {
+      width: 0;
+      height: 100%;
+      border-radius: inherit;
+      background: linear-gradient(90deg, #0284c7, #38bdf8, #818cf8);
+      transition: width 0.35s ease;
+    }
+
+    .task-progress[data-status="ERROR"] .task-progress-fill {
+      background: var(--danger);
+    }
+
+    .task-progress[data-status="COMPLETED"] .task-progress-fill {
+      background: var(--success);
+    }
+
+    .task-progress[data-status="PAUSED"] .task-progress-fill,
+    .task-progress[data-status="WAITING"] .task-progress-fill {
+      background: var(--warning);
+    }
+
+    .task-progress[data-status="WAITING"] .task-progress-track {
+      background: repeating-linear-gradient(135deg, #18233c 0 8px, #202d48 8px 16px);
+    }
+
     .form-group {
       margin-bottom: 12px;
     }
@@ -782,6 +846,7 @@
     let systemOverview = null;
     let currentTasks = [];
     let activeLiveTaskId = null;
+    let latestTaskProgress = {};
 
     function escapeHtml(str) {
       return String(str ?? '')
@@ -965,7 +1030,7 @@
               </div>
               <div style="display:flex; gap:8px; flex-wrap:wrap;">
                 <button class="btn btn-primary btn-sm" onclick="startTask('${escapeHtml(t.id)}')"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px; margin-right:4px;"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>Запустить</button>
-                <button class="btn btn-success btn-sm" onclick="resumeTask('${escapeHtml(t.id)}')"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px; margin-right:4px;"><path d="M5 4h4v16H5zM15 4h4v16h-4z"></path></svg>Возобновить</button>
+                <button class="btn btn-success btn-sm" onclick="resumeTask('${escapeHtml(t.id)}')"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px; margin-right:4px;"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>Возобновить</button>
                 <button class="btn btn-warning btn-sm" onclick="pauseTask('${escapeHtml(t.id)}')"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px; margin-right:4px;"><rect x="6" y="4" width="4" height="16"></rect><rect x="14" y="4" width="4" height="16"></rect></svg>Пауза</button>
                 ${t.task_mode === 'LIVE_CONTINUOUS' ? `<button class="btn btn-sm" onclick="openLiveQueueForTask('${escapeHtml(t.id)}')">Очередь Cold-First (20 папок)</button>` : ''}
                 ${t.archive_exists ? `<button class="btn btn-success btn-sm" onclick="openRestoreForArchive('${escapeHtml(t.output_archive_path.replace(/\\/g, '/'))}')">Открыть / Распаковать .rsvx</button>` : ''}
@@ -973,11 +1038,77 @@
                 <button class="btn btn-danger btn-sm" onclick="deleteTask('${escapeHtml(t.id)}')">Удалить</button>
               </div>
             </div>
+            <div class="task-progress" id="task-progress-${escapeHtml(t.id)}" role="status" aria-live="polite" hidden>
+              <div class="task-progress-header">
+                <span class="task-progress-label" data-progress-label>Подготовка…</span>
+                <span class="task-progress-meta" data-progress-meta></span>
+              </div>
+              <div class="task-progress-track" role="progressbar" aria-label="Прогресс сжатия" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" data-progress-bar>
+                <div class="task-progress-fill" data-progress-fill></div>
+              </div>
+            </div>
             ${statsHtml}
           </div>
         `;
       }
       container.innerHTML = html;
+      renderTaskProgress(latestTaskProgress);
+    }
+
+    function renderTaskProgress(progressByTask) {
+      latestTaskProgress = progressByTask || {};
+      for (const [taskId, progress] of Object.entries(latestTaskProgress)) {
+        const card = document.getElementById(`task-progress-${taskId}`);
+        if (!card || !progress) continue;
+        card.hidden = false;
+        const status = String(progress.status || 'RUNNING').toUpperCase();
+        const safeStatus = ['RUNNING', 'WAITING', 'PAUSED', 'COMPLETED', 'ERROR'].includes(status)
+          ? status : 'RUNNING';
+        card.dataset.status = safeStatus;
+
+        const phaseLabels = {
+          starting: 'Подготовка к сжатию',
+          analyzing: 'Анализ файлов',
+          compressing: 'Упаковка Solid-фреймов',
+          completed: 'Сжатие завершено',
+          error: 'Ошибка при сжатии',
+          waiting: 'Ожидание условий или очереди',
+          paused: 'Сжатие приостановлено',
+        };
+        const label = safeStatus === 'PAUSED'
+          ? phaseLabels.paused
+          : safeStatus === 'WAITING'
+            ? phaseLabels.waiting
+            : safeStatus === 'ERROR'
+              ? phaseLabels.error
+              : (phaseLabels[progress.phase] || `Этап: ${String(progress.phase || 'обработка').slice(0, 40)}`);
+        card.querySelector('[data-progress-label]').textContent = label;
+
+        const fraction = Math.min(1, Math.max(0, Number(progress.progress) || 0));
+        const percent = Math.round(fraction * 100);
+        const details = progress.details || {};
+        const counts = [];
+        if (Number.isFinite(details.analyzed_files) && Number.isFinite(details.total_files)) {
+          counts.push(`Файлы: ${details.analyzed_files} / ${details.total_files}`);
+        } else if (Number.isFinite(details.discovered_files)) {
+          counts.push(`Найдено файлов: ${details.discovered_files}`);
+        }
+        if (Number.isFinite(details.completed_frames) && Number.isFinite(details.total_frames)) {
+          counts.push(`Фреймы: ${details.completed_frames} / ${details.total_frames}`);
+        }
+        const meta = safeStatus === 'WAITING'
+          ? 'Ожидание запуска'
+          : safeStatus === 'PAUSED'
+            ? `${percent}% • на паузе`
+            : safeStatus === 'ERROR'
+              ? 'Операция завершилась с ошибкой'
+              : `${percent}%${counts.length ? ` • ${counts.join(' • ')}` : ''}`;
+        card.querySelector('[data-progress-meta]').textContent = meta;
+        const bar = card.querySelector('[data-progress-bar]');
+        bar.setAttribute('aria-valuenow', String(percent));
+        bar.setAttribute('aria-valuetext', `${percent}% — ${label}`);
+        card.querySelector('[data-progress-fill]').style.width = `${percent}%`;
+      }
     }
 
     async function createTask() {
@@ -1385,8 +1516,9 @@
       ws.onmessage = (ev) => {
         try {
           const msg = JSON.parse(ev.data);
-          if (msg.type === 'telemetry_tick' && msg.governor) {
-            renderGovernorHeader(msg.governor);
+          if (msg.type === 'telemetry_tick') {
+            if (msg.governor) renderGovernorHeader(msg.governor);
+            if (msg.task_progress) renderTaskProgress(msg.task_progress);
           }
         } catch (_) {}
       };
