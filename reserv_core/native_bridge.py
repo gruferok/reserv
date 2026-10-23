@@ -13,22 +13,32 @@ import subprocess
 from pathlib import Path
 from typing import List, Tuple
 
+import sys
+import os
+
 ROOT_DIR = Path(__file__).resolve().parent.parent
-SO_PATH = ROOT_DIR / "bin" / "libreserv_native.so"
+LIB_NAME = "libreserv_native.dll" if sys.platform == "win32" else "libreserv_native.so"
+SO_PATH = ROOT_DIR / "bin" / LIB_NAME
 CPP_SRC = ROOT_DIR / "native" / "reserv_native.cpp"
 
 
 def _ensure_compiled() -> ctypes.CDLL:
     if not SO_PATH.exists():
         SO_PATH.parent.mkdir(parents=True, exist_ok=True)
+        gxx = "g++"
+        if sys.platform == "win32":
+            nuitka_gxx = Path(os.environ.get("USERPROFILE", "")) / "AppData/Local/Nuitka/Nuitka/Cache/downloads/gcc/x86_64/14.2.0posix-19.1.1-12.0.0-msvcrt-r2/mingw64/bin/g++.exe"
+            if nuitka_gxx.exists():
+                gxx = str(nuitka_gxx)
+        flags = ["-std=c++20", "-O3", "-march=native", "-shared"]
+        if sys.platform == "win32":
+            flags.extend(["-static", "-static-libgcc", "-static-libstdc++"])
+        else:
+            flags.append("-fPIC")
         subprocess.run(
             [
-                "g++",
-                "-std=c++20",
-                "-O3",
-                "-march=native",
-                "-shared",
-                "-fPIC",
+                gxx,
+                *flags,
                 str(CPP_SRC),
                 "-o",
                 str(SO_PATH),

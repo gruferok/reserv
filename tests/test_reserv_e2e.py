@@ -909,8 +909,9 @@ def test_code_review_pass_7_fresh_selective_parent_dir_perms_and_cli_verify(tmp_
         assert ((fresh_dest / "vault").stat().st_mode & 0o777) == 0o555
 
         # 2. Проверка CLI-команды `bin/reserv verify`
+        import sys
         proc = subprocess.run(
-            ["python3", "./bin/reserv", "verify", str(arch_p)],
+            [sys.executable, "./bin/reserv", "verify", str(arch_p)],
             capture_output=True,
             text=True,
             check=True,
@@ -935,8 +936,9 @@ def test_code_review_pass_8_colon_filenames_root_slash_selection_and_symlink_esc
     # 2. Файлы с двоеточием ':' в имени (ISO-8601 логи Linux/macOS) и папки с '!' на конце ('important!/notes.txt')
     src_col = tmp_path / "colon_src"
     src_col.mkdir()
-    colon_file = src_col / "audit_2026-10-17T14:30:00Z.log"
-    colon_file.write_text("ISO-8601 timestamp filename log entry\n" * 25, encoding="utf-8")
+    if os.name != "nt":
+        colon_file = src_col / "audit_2026-10-17T14:30:00Z.log"
+        colon_file.write_text("ISO-8601 timestamp filename log entry\n" * 25, encoding="utf-8")
     bang_dir = src_col / "important!"
     bang_dir.mkdir()
     (bang_dir / "notes.txt").write_text("Real folder ending with exclamation mark\n" * 15, encoding="utf-8")
@@ -953,10 +955,12 @@ def test_code_review_pass_8_colon_filenames_root_slash_selection_and_symlink_esc
         destination_path=str(dest_col),
         selected_paths=["/"],
     )
-    assert r_col.restored_files == 2
-    assert (dest_col / "audit_2026-10-17T14:30:00Z.log").read_text(encoding="utf-8") == colon_file.read_text(
-        encoding="utf-8"
-    )
+    expected_files = 2 if os.name != "nt" else 1
+    assert r_col.restored_files == expected_files
+    if os.name != "nt":
+        assert (dest_col / "audit_2026-10-17T14:30:00Z.log").read_text(encoding="utf-8") == colon_file.read_text(
+            encoding="utf-8"
+        )
     assert (dest_col / "important!" / "notes.txt").read_text(encoding="utf-8") == (
         bang_dir / "notes.txt"
     ).read_text(encoding="utf-8")

@@ -964,7 +964,9 @@
                 </div>
               </div>
               <div style="display:flex; gap:8px; flex-wrap:wrap;">
-                <button class="btn btn-primary btn-sm" onclick="startTask('${escapeHtml(t.id)}')">Запустить сжатие</button>
+                <button class="btn btn-primary btn-sm" onclick="startTask('${escapeHtml(t.id)}')"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px; margin-right:4px;"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>Запустить</button>
+                <button class="btn btn-success btn-sm" onclick="resumeTask('${escapeHtml(t.id)}')"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px; margin-right:4px;"><path d="M5 4h4v16H5zM15 4h4v16h-4z"></path></svg>Возобновить</button>
+                <button class="btn btn-warning btn-sm" onclick="pauseTask('${escapeHtml(t.id)}')"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px; margin-right:4px;"><rect x="6" y="4" width="4" height="16"></rect><rect x="14" y="4" width="4" height="16"></rect></svg>Пауза</button>
                 ${t.task_mode === 'LIVE_CONTINUOUS' ? `<button class="btn btn-sm" onclick="openLiveQueueForTask('${escapeHtml(t.id)}')">Очередь Cold-First (20 папок)</button>` : ''}
                 ${t.archive_exists ? `<button class="btn btn-success btn-sm" onclick="openRestoreForArchive('${escapeHtml(t.output_archive_path.replace(/\\/g, '/'))}')">Открыть / Распаковать .rsvx</button>` : ''}
                 <button class="btn btn-sm" onclick="renameTaskPrompt('${escapeHtml(t.id)}', '${escapeHtml(t.name.replace(/'/g, "\\'"))}')">Переименовать</button>
@@ -1019,6 +1021,26 @@
         await loadOverviewAndTasks();
       } catch (e) {
         showToast('Ошибка запуска: ' + e.message);
+      }
+    }
+
+    async function pauseTask(taskId) {
+      try {
+        const res = await apiCall(`/api/v1/tasks/${taskId}/pause`, { method: 'POST' });
+        showToast('Задача остановлена (пауза)');
+        await loadOverviewAndTasks();
+      } catch (e) {
+        showToast('Ошибка остановки: ' + e.message);
+      }
+    }
+
+    async function resumeTask(taskId) {
+      try {
+        const res = await apiCall(`/api/v1/tasks/${taskId}/resume`, { method: 'POST' });
+        showToast('Задача возобновлена');
+        await loadOverviewAndTasks();
+      } catch (e) {
+        showToast('Ошибка возобновления: ' + e.message);
       }
     }
 

@@ -32,7 +32,7 @@ DB_PATH = os.path.join(WORKSPACE_DATA_DIR, "reserv_state.sqlite3")
 UI_HTML_PATH = os.path.join(REPO_ROOT, "ui", "index.html")
 
 storage = TaskStorage(DB_PATH)
-demo_paths = ensure_demo_workspace(WORKSPACE_DATA_DIR, storage)
+demo_paths = {} # Will be populated in bootstrap
 global_governor = ResourceAndIdleGovernor(
     cpu_hard_limit_pct=50.0,
     cpu_safety_ceiling_pct=45.0,
@@ -41,6 +41,13 @@ global_governor = ResourceAndIdleGovernor(
 )
 live_sessions: Dict[str, LiveCompressionSession] = {}
 ws_clients: List[WebSocket] = []
+
+
+app = FastAPI(
+    title="RESERV — Intelligent Lossless Backup & Compression Engine",
+    version="1.0.0",
+    description="Панель управления задачами резервного копирования, 12 цепочками сжатия, деконструкцией Reflate и планировщиком Cold-First",
+)
 
 
 def _get_or_create_live_session(task_dict: Dict[str, Any]) -> LiveCompressionSession:
@@ -67,8 +74,16 @@ def _get_or_create_live_session(task_dict: Dict[str, Any]) -> LiveCompressionSes
 
 # Инициализируем демо-задачи при старте, чтобы в UI сразу были готовый сжатый архив `.rsvx` и живая очередь из 20 папок
 def _bootstrap_initial_demo_runs() -> None:
+    global demo_paths
+    if os.environ.get("SKIP_BOOTSTRAP"):
+        return
+
+    # Создаем воркспейс только если его нет или он пуст
+    demo_paths = ensure_demo_workspace(WORKSPACE_DATA_DIR, storage)
+
     tasks = storage.list_tasks()
     for t in tasks:
+        # Пропускаем тяжелые операции при старте если архив уже есть
         if t["task_mode"] == "ONE_SHOT_MAX" and not t["archive_exists"]:
             try:
                 coord = OneShotBackupCoordinator(
@@ -104,11 +119,10 @@ def _bootstrap_initial_demo_runs() -> None:
             except Exception:
                 pass
         elif t["task_mode"] == "LIVE_CONTINUOUS":
-            sess = _get_or_create_live_session(t)
-            # Выполним 2 стартовых шага по самым холодным папкам (180 дней назад), чтобы показать динамику в UI
-            if sess.batches_completed == 0:
-                try:
-                    sess.step_compress_coldest_folder(force_bypass_governor=True)
+            try:
+                sess = _get_or_create_live_session(t)
+                # Только если сессия новая и ничего не сжато
+                if sess.batches_completed == 0:
                     sess.step_compress_coldest_folder(force_bypass_governor=True)
                     if sess.last_backup_stats:
                         storage.update_task(
@@ -118,17 +132,14 @@ def _bootstrap_initial_demo_runs() -> None:
                                 "last_stats": sess.last_backup_stats.to_dict(),
                             },
                         )
-                except Exception:
-                    pass
+            except Exception:
+                pass
 
 
-_bootstrap_initial_demo_runs()
-
-app = FastAPI(
-    title="RESERV — Intelligent Lossless Backup & Compression Engine",
-    version="1.0.0",
-    description="Панель управления задачами резервного копирования, 12 цепочками сжатия, деконструкцией Reflate и планировщиком Cold-First",
-)
+@app.on_event("startup")
+async def startup_event():
+    # Запускаем бутстрап в фоне, чтобы не блокировать старт сервера
+    asyncio.create_task(asyncio.to_thread(_bootstrap_initial_demo_runs))
 
 app.add_middleware(
     CORSMiddleware,
@@ -367,6 +378,20 @@ async def pause_task(task_id: str) -> Dict[str, Any]:
     updated = storage.update_task(task_id, {"status": "PAUSED"})
     if updated and updated["task_mode"] == "LIVE_CONTINUOUS":
         updated["live_status"] = _get_or_create_live_session(updated).get_status()
+    return {"task": updated}
+
+
+@app.post("/api/v1/tasks/{task_id}/resume")
+async def resume_task(task_id: str) -> Dict[str, Any]:
+    task = storage.get_task(task_id)
+    if not task:
+        raise HTTPException(status_code=404, detail="Задача не найдена")
+    status_target = "ACTIVE_MONITORING" if task["task_mode"] == "LIVE_CONTINUOUS" else "IDLE"
+    updated = storage.update_task(task_id, {"status": status_target})
+    if updated and updated["task_mode"] == "LIVE_CONTINUOUS":
+        sess = _get_or_create_live_session(updated)
+        sess.start_background_worker(poll_interval_sec=1.5)
+        updated["live_status"] = sess.get_status()
     return {"task": updated}
 
 

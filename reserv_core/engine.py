@@ -292,7 +292,10 @@ class OneShotBackupCoordinator:
                         continue
                     visited_inodes.add(inode_key)
 
-                    rel_dir = os.path.relpath(real_root, real_src).replace("\\", "/")
+                    try:
+                        rel_dir = os.path.relpath(real_root, real_src).replace("\\", "/")
+                    except ValueError:
+                        rel_dir = os.path.relpath(root, real_src).replace("\\", "/")
                     if rel_dir == ".":
                         rel_dir = base_prefix
                     elif base_prefix:
