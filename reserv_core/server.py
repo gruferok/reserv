@@ -240,18 +240,7 @@ def _bootstrap_initial_demo_runs() -> None:
                 pass
         elif t["task_mode"] == "LIVE_CONTINUOUS":
             try:
-                sess = _get_or_create_live_session(t)
-                # Только если сессия новая и ничего не сжато
-                if sess.batches_completed == 0:
-                    sess.step_compress_coldest_folder(force_bypass_governor=True)
-                    if sess.last_backup_stats:
-                        storage.update_task(
-                            t["id"],
-                            {
-                                "status": "ACTIVE_MONITORING",
-                                "last_stats": sess.last_backup_stats.to_dict(),
-                            },
-                        )
+                storage.update_task(t["id"], {"status": "PAUSED"})
             except Exception:
                 pass
 

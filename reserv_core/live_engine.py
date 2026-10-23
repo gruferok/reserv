@@ -567,9 +567,9 @@ class ColdFirstPriorityQueue:
                 return node
             return None
 
-    def get_ordered_queue_snapshot(self) -> List[Dict[str, Any]]:
+    def get_ordered_queue_snapshot(self, limit: int = 100) -> List[Dict[str, Any]]:
         """
-        Возвращает полный список всех папок, упорядоченный строго по алгоритму «Cold-First»:
+        Возвращает список папок, упорядоченный строго по алгоритму «Cold-First»:
         сначала папки с необработанными файлами от самых «холодных» (старых) к самым «теплым» (свежим),
         затем уже полностью сжатые (`CLEAN`) папки.
         """
@@ -581,8 +581,12 @@ class ColdFirstPriorityQueue:
 
             result: List[Dict[str, Any]] = []
             for rank_idx, n in enumerate(dirty_nodes, start=1):
+                if limit and len(result) >= limit:
+                    break
                 result.append(n.to_dict(rank=rank_idx))
             for n in clean_nodes:
+                if limit and len(result) >= limit:
+                    break
                 result.append(n.to_dict(rank=None))
             return result
 
