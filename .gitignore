@@ -16,3 +16,9 @@ workspace_data/
 *.sqlite3-shm
 *.rsvx.part
 *.reserv_tmp.*
+
+# Local virtual environment
+.venv/
+
+# Local virtual environment
+.venv/

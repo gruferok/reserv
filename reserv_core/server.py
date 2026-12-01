@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
 import os
 import threading
 import time
@@ -160,11 +161,42 @@ def _ensure_unique_archive_path(path: str, exclude_task_id: Optional[str] = None
             )
 
 
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    global demo_paths
+    if not os.environ.get("SKIP_BOOTSTRAP"):
+        demo_paths = ensure_demo_workspace(WORKSPACE_DATA_DIR, storage)
+        asyncio.create_task(asyncio.to_thread(_bootstrap_initial_demo_runs))
+    yield
+    for sess in list(live_sessions.values()):
+        try:
+            await asyncio.to_thread(sess.stop_background_worker, 1.0)
+        except Exception:
+            pass
+
+
 app = FastAPI(
     title="RESERV — Intelligent Lossless Backup & Compression Engine",
     version="1.0.0",
     description="Панель управления задачами резервного копирования, 12 цепочками сжатия, деконструкцией Reflate и планировщиком Cold-First",
+    lifespan=lifespan,
 )
+
+
+def _on_live_state_change(tid: str, snapshot: Dict[str, Any]) -> None:
+    try:
+        updates: Dict[str, Any] = {}
+        if snapshot.get("last_backup_stats"):
+            updates["last_stats"] = snapshot["last_backup_stats"]
+        if updates:
+            storage.update_task(tid, updates)
+        storage.sync_live_directory_aging(
+            tid,
+            snapshot.get("cold_queue", []),
+            generation=int(snapshot.get("batches_completed", 0)),
+        )
+    except Exception:
+        pass
 
 
 def _get_or_create_live_session(task_dict: Dict[str, Any]) -> LiveCompressionSession:
@@ -184,6 +216,7 @@ def _get_or_create_live_session(task_dict: Dict[str, Any]) -> LiveCompressionSes
             aead_cipher=cipher_map.get(task_dict.get("aead_cipher", ""), CIPHER_XCHACHA20_POLY1305),
             solid_frame_size_mb=int(task_dict.get("solid_block_size_mb", 16)),
             governor=global_governor,
+            on_state_change=lambda snap: _on_live_state_change(tid, snap),
             on_progress=lambda phase, fraction, details: _task_progress_callback(
                 tid, phase, fraction, details
             ),
@@ -245,15 +278,10 @@ def _bootstrap_initial_demo_runs() -> None:
                 pass
 
 
-@app.on_event("startup")
-async def startup_event():
-    # Запускаем бутстрап в фоне, чтобы не блокировать старт сервера
-    asyncio.create_task(asyncio.to_thread(_bootstrap_initial_demo_runs))
-
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
-    allow_credentials=True,
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -304,6 +332,7 @@ class GovernorSimulateRequest(BaseModel):
     idle_sec: Optional[float] = None
     trigger_user_activity: bool = False
     reset_to_eligible: bool = False
+    clear_simulation: bool = False
 
 
 class SimulateFsEventRequest(BaseModel):
@@ -329,6 +358,9 @@ async def serve_ui() -> Any:
 
 @app.get("/api/v1/system/overview")
 async def get_system_overview() -> Dict[str, Any]:
+    global demo_paths
+    if not demo_paths and not os.environ.get("SKIP_BOOTSTRAP"):
+        demo_paths = await asyncio.to_thread(ensure_demo_workspace, WORKSPACE_DATA_DIR, storage)
     tasks = storage.list_tasks()
     gov = global_governor.evaluate()
     return {
@@ -541,6 +573,14 @@ async def resume_task(task_id: str) -> Dict[str, Any]:
     return {"task": updated}
 
 
+@app.get("/api/v1/tasks/{task_id}/runs")
+async def get_task_runs(task_id: str, limit: int = Query(25, ge=1, le=200)) -> Dict[str, Any]:
+    task = storage.get_task(task_id)
+    if not task:
+        raise HTTPException(status_code=404, detail="Задача не найдена")
+    return {"task_id": task_id, "runs": storage.list_task_runs(task_id=task_id, limit=limit)}
+
+
 # ============================================================================
 # 2. Живое сжатие (Вариант 2): Очередь Cold-First, пошаговое сжатие и мутации ФС
 # ============================================================================
@@ -550,7 +590,7 @@ async def get_task_cold_queue(task_id: str) -> Dict[str, Any]:
     if not task:
         raise HTTPException(status_code=404, detail="Задача не найдена")
     sess = _get_or_create_live_session(task)
-    sess.rescan_filesystem()
+    await asyncio.to_thread(sess.rescan_filesystem)
     return sess.get_status()
 
 
@@ -562,18 +602,25 @@ async def step_compress_coldest(
     task = storage.get_task(task_id)
     if not task:
         raise HTTPException(status_code=404, detail="Задача не найдена")
-    sess = _get_or_create_live_session(task)
-    _publish_task_progress(task_id, "waiting", 0.0, status="WAITING")
-    res = await asyncio.to_thread(
-        sess.step_compress_coldest_folder,
-        force_bypass_governor=force_bypass_governor,
-    )
-    if sess.last_backup_stats:
-        storage.update_task(
-            task_id,
-            {"status": "ACTIVE_MONITORING", "last_stats": sess.last_backup_stats.to_dict()},
+    if not _reserve_task_run(task_id):
+        raise HTTPException(status_code=409, detail="Задача уже выполняется")
+    try:
+        sess = _get_or_create_live_session(task)
+        _publish_task_progress(task_id, "waiting", 0.0, status="WAITING")
+        res = await asyncio.to_thread(
+            sess.step_compress_coldest_folder,
+            force_bypass_governor=force_bypass_governor,
         )
-    return res
+        if sess.last_backup_stats:
+            storage.update_task(
+                task_id,
+                {"status": "ACTIVE_MONITORING", "last_stats": sess.last_backup_stats.to_dict()},
+            )
+            if res.get("executed"):
+                _publish_task_progress(task_id, "completed", 1.0, status="COMPLETED")
+        return res
+    finally:
+        _release_task_run(task_id)
 
 
 @app.post("/api/v1/tasks/{task_id}/simulate-fs-event")
@@ -662,6 +709,9 @@ async def get_governor_telemetry() -> Dict[str, Any]:
 
 @app.post("/api/v1/telemetry/governor/simulate")
 async def simulate_governor_state(req: GovernorSimulateRequest) -> Dict[str, Any]:
+    if req.clear_simulation:
+        tel = global_governor.set_simulation_metrics(cpu_pct=None, idle_sec=None)
+        return tel.to_dict()
     if req.trigger_user_activity:
         tel = global_governor.notify_user_activity()
         return tel.to_dict()
@@ -679,7 +729,9 @@ async def simulate_governor_state(req: GovernorSimulateRequest) -> Dict[str, Any
 async def inspect_archive(req: InspectArchiveRequest) -> Dict[str, Any]:
     rc = RestoreCoordinator()
     try:
-        sb, tail, catalog, _ = rc.inspect_archive(req.archive_path, password=req.password)
+        sb, tail, catalog, _ = await asyncio.to_thread(
+            rc.inspect_archive, req.archive_path, password=req.password
+        )
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
 
@@ -722,7 +774,8 @@ async def inspect_archive(req: InspectArchiveRequest) -> Dict[str, Any]:
 async def restore_archive(req: RestoreArchiveRequest) -> Dict[str, Any]:
     rc = RestoreCoordinator()
     try:
-        stats = rc.restore(
+        stats = await asyncio.to_thread(
+            rc.restore,
             archive_path=req.archive_path,
             destination_path=req.destination_path,
             password=req.password,
@@ -738,7 +791,9 @@ async def restore_archive(req: RestoreArchiveRequest) -> Dict[str, Any]:
 async def verify_archive(req: InspectArchiveRequest) -> Dict[str, Any]:
     rc = RestoreCoordinator()
     try:
-        sb, tail, catalog = rc.verify_archive(req.archive_path, password=req.password)
+        sb, tail, catalog = await asyncio.to_thread(
+            rc.verify_archive, req.archive_path, password=req.password
+        )
         return {
             "verified": True,
             "archive_uuid_hex": sb.archive_uuid.hex(),
@@ -753,15 +808,12 @@ async def verify_archive(req: InspectArchiveRequest) -> Dict[str, Any]:
 # ============================================================================
 # 5. Интерактивная диагностика 24-признакового ML-маршрутизатора цепочек
 # ============================================================================
-@app.post("/api/v1/analyze/preview")
-async def analyze_path_preview(req: AnalyzePreviewRequest) -> Dict[str, Any]:
-    abs_p = os.path.abspath(req.target_path)
-    if not os.path.exists(abs_p):
-        raise HTTPException(status_code=404, detail=f"Путь не найден: {req.target_path}")
-
+def _run_analyze_preview(abs_p: str) -> Dict[str, Any]:
     analyzer = IntelligentContentAnalyzer(enable_micro_trial=True)
     clusterer = SimilaritySolidClusterer(target_frame_bytes=16 * 1024 * 1024)
     analyzed_files = []
+    truncated = False
+    max_files = 120
 
     if os.path.isfile(abs_p):
         with open(abs_p, "rb") as f:
@@ -775,19 +827,28 @@ async def analyze_path_preview(req: AnalyzePreviewRequest) -> Dict[str, Any]:
                 fp = os.path.join(root, fn)
                 if os.path.islink(fp) or not os.path.isfile(fp):
                     continue
+                if len(analyzed_files) >= max_files:
+                    truncated = True
+                    break
                 rel = os.path.relpath(fp, abs_p).replace("\\", "/")
                 with open(fp, "rb") as f:
                     data = f.read()
                 analyzed_files.append(analyzer.analyze_bytes(data, file_path=fp, rel_path=rel))
-                if len(analyzed_files) >= 120:
-                    break
-            if len(analyzed_files) >= 120:
+            if truncated:
                 break
 
     clusters = clusterer.build_clusters(analyzed_files)
+    chain_summary: Dict[str, Dict[str, int]] = {}
+    for fa in analyzed_files:
+        cs = chain_summary.setdefault(fa.selected_chain, {"files": 0, "bytes": 0})
+        cs["files"] += 1
+        cs["bytes"] += fa.size
+
     return {
         "target_path": abs_p,
         "total_analyzed_files": len(analyzed_files),
+        "truncated": truncated,
+        "chain_summary": chain_summary,
         "files": [fa.to_dict() for fa in analyzed_files],
         "solid_clusters": [
             {
@@ -801,6 +862,14 @@ async def analyze_path_preview(req: AnalyzePreviewRequest) -> Dict[str, Any]:
             for c in clusters
         ],
     }
+
+
+@app.post("/api/v1/analyze/preview")
+async def analyze_path_preview(req: AnalyzePreviewRequest) -> Dict[str, Any]:
+    abs_p = os.path.abspath(req.target_path)
+    if not os.path.exists(abs_p):
+        raise HTTPException(status_code=404, detail=f"Путь не найден: {req.target_path}")
+    return await asyncio.to_thread(_run_analyze_preview, abs_p)
 
 
 # ============================================================================

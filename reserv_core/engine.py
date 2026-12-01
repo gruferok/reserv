@@ -223,11 +223,17 @@ class OneShotBackupCoordinator:
         fast_kdf: bool = False,
         progress_cb: Optional[Callable[[str, float, Dict[str, Any]], None]] = None,
         cancel_check: Optional[Callable[[], bool]] = None,
+        included_abs_files: Optional[Set[str]] = None,
     ) -> BackupStats:
         t0 = time.perf_counter()
         abs_output = os.path.realpath(os.path.abspath(output_archive_path))
         abs_output_part = abs_output + ".part"
         os.makedirs(os.path.dirname(abs_output), exist_ok=True)
+        normalized_included: Optional[Set[str]] = (
+            {os.path.realpath(os.path.abspath(p)) for p in included_abs_files}
+            if included_abs_files is not None
+            else None
+        )
 
         archive_uuid = uuid.uuid4().bytes
         keys: KeyHierarchy = create_key_hierarchy(
@@ -241,6 +247,7 @@ class OneShotBackupCoordinator:
         # ------------------------------------------------------------------
         visited_inodes: Set[Tuple[int, int]] = set()
         discovered_dirs: List[Tuple[str, str, os.stat_result]] = []
+        seen_rel_dirs: Set[str] = set()
         discovered_files: List[Tuple[str, str]] = []
         used_rel_files: Set[str] = set()
         used_base_prefixes: Set[str] = set()
@@ -257,6 +264,8 @@ class OneShotBackupCoordinator:
                 continue
 
             if os.path.isfile(real_src):
+                if normalized_included is not None and real_src not in normalized_included:
+                    continue
                 base_fn = os.path.basename(abs_src)
                 rel_name = base_fn
                 if rel_name in used_rel_files:
@@ -301,11 +310,13 @@ class OneShotBackupCoordinator:
                     elif base_prefix:
                         rel_dir = f"{base_prefix}/{rel_dir}"
 
-                    if rel_dir:
+                    if rel_dir and rel_dir not in seen_rel_dirs and normalized_included is None:
+                        seen_rel_dirs.add(rel_dir)
                         discovered_dirs.append((real_root, rel_dir, st_dir))
 
                     dirs.sort()
                     files.sort()
+                    dir_has_included = False
                     for fn in files:
                         full_p = os.path.join(real_root, fn)
                         real_fp = os.path.realpath(full_p)
@@ -314,8 +325,29 @@ class OneShotBackupCoordinator:
                             continue
                         if os.path.islink(full_p) or not os.path.isfile(real_fp):
                             continue
+                        if normalized_included is not None and real_fp not in normalized_included:
+                            continue
+                        dir_has_included = True
                         rel_fp = f"{rel_dir}/{fn}".strip("/") if rel_dir else fn
+                        if rel_fp in used_rel_files:
+                            stem, ext_part = os.path.splitext(rel_fp)
+                            dup_idx = 2
+                            while f"{stem}_{dup_idx}{ext_part}" in used_rel_files:
+                                dup_idx += 1
+                            rel_fp = f"{stem}_{dup_idx}{ext_part}"
+                        used_rel_files.add(rel_fp)
                         discovered_files.append((real_fp, rel_fp))
+                    if dir_has_included and normalized_included is not None and rel_dir:
+                        cur_anc = rel_dir
+                        while cur_anc:
+                            if cur_anc not in seen_rel_dirs:
+                                seen_rel_dirs.add(cur_anc)
+                                try:
+                                    anc_st = os.stat(real_root) if cur_anc == rel_dir else st_dir
+                                except OSError:
+                                    anc_st = st_dir
+                                discovered_dirs.append((real_root, cur_anc, anc_st))
+                            cur_anc = os.path.dirname(cur_anc).replace("\\", "/").strip("/")
 
         if progress_cb:
             progress_cb(
@@ -455,13 +487,16 @@ class OneShotBackupCoordinator:
 
                 raw_frame_buf = bytearray()
                 cluster_file_refs: List[Tuple[FileAnalysisResult, List[ChunkRef]]] = []
+                appended_per_file: List[int] = []
 
                 for fa in cluster.files:
                     payload = file_payloads[fa.rel_path]
                     chunks_for_file: List[ChunkRef] = []
+                    before_len = len(raw_frame_buf)
 
                     if len(payload) == 0:
                         cluster_file_refs.append((fa, []))
+                        appended_per_file.append(0)
                         continue
 
                     # Разрезаем поток на чанки через нативный C++20 FastCDC
@@ -496,8 +531,11 @@ class OneShotBackupCoordinator:
                                 dedup_index[c_hash] = new_ref
                             chunks_for_file.append(new_ref)
 
+                    appended_per_file.append(len(raw_frame_buf) - before_len)
                     cluster_file_refs.append((fa, chunks_for_file))
                     file_chunks_map[fa.rel_path] = chunks_for_file
+                    if fa.rel_path not in rel_to_reflate_id:
+                        file_payloads.pop(fa.rel_path, None)
 
                 # Если все чанки в кластере оказались дедуплицированы с предыдущими фреймами
                 if len(raw_frame_buf) == 0:
@@ -530,9 +568,12 @@ class OneShotBackupCoordinator:
                 raw_frame_bytes = bytes(raw_frame_buf)
                 raw_frame_b3 = blake3.blake3(raw_frame_bytes).digest()
 
+                non_empty_segs = [seg_l for seg_l in appended_per_file if seg_l > 0]
+                seg_arg = non_empty_segs if len(non_empty_segs) > 1 and sum(non_empty_segs) == len(raw_frame_bytes) else None
+
                 # Выполняем конвейер стадий цепочки сжатия с защитой от раздувания (Zero-Inflation Guard)
                 comp_payload, executed_stages = execute_pipeline_forward(
-                    cluster.chain_id, raw_frame_bytes
+                    cluster.chain_id, raw_frame_bytes, segment_lengths=seg_arg
                 )
 
                 recipe_id = frame_id

@@ -631,29 +631,115 @@ void reserv_riscv_jal_inverse(const uint8_t* in, size_t len, uint8_t* out) {
 // ============================================================================
 uint32_t reserv_bwt_mtf_forward(const uint8_t* in, size_t len, uint8_t* out) {
     if (len == 0) return 0;
-    std::vector<uint8_t> doubled(len * 2);
-    std::memcpy(doubled.data(), in, len);
-    std::memcpy(doubled.data() + len, in, len);
-    const uint8_t* dbl = doubled.data();
+    if (len == 1) {
+        uint8_t sym = in[0];
+        out[0] = sym;
+        return 0;
+    }
 
-    std::vector<uint32_t> idx(len);
-    std::iota(idx.begin(), idx.end(), 0U);
+    // Fast path for uniform constant blocks (O(N))
+    bool all_same = true;
+    const uint8_t first_byte = in[0];
+    for (size_t i = 1; i < len; ++i) {
+        if (in[i] != first_byte) {
+            all_same = false;
+            break;
+        }
+    }
+    if (all_same) {
+        out[0] = first_byte;
+        std::memset(out + 1, 0, len - 1);
+        return 0;
+    }
 
-    // Cyclic lexicographical sort using SIMD-accelerated std::memcmp on doubled buffer
-    std::sort(idx.begin(), idx.end(), [dbl, len](uint32_t a, uint32_t b) {
-        if (a == b) return false;
-        int cmp = std::memcmp(dbl + a, dbl + b, len);
-        if (cmp != 0) return cmp < 0;
-        return a < b;
-    });
+    // O(N log N) prefix-doubling cyclic suffix array construction via counting sort
+    const uint32_t n = static_cast<uint32_t>(len);
+    std::vector<uint32_t> sa(n);
+    std::vector<uint32_t> tmp_sa(n);
+    std::vector<uint32_t> rk(n);
+    std::vector<uint32_t> tmp_rk(n);
+
+    uint32_t cnt256[256] = {0};
+    for (uint32_t i = 0; i < n; ++i) {
+        cnt256[in[i]]++;
+    }
+    for (int c = 1; c < 256; ++c) {
+        cnt256[c] += cnt256[c - 1];
+    }
+    for (uint32_t i = n; i > 0; --i) {
+        uint32_t idx = i - 1;
+        sa[--cnt256[in[idx]]] = idx;
+    }
+
+    rk[sa[0]] = 0;
+    uint32_t classes = 1;
+    for (uint32_t i = 1; i < n; ++i) {
+        if (in[sa[i]] != in[sa[i - 1]]) {
+            ++classes;
+        }
+        rk[sa[i]] = classes - 1;
+    }
+
+    std::vector<uint32_t> cnt(n);
+    for (uint32_t h = 1; h < n && classes < n; h <<= 1) {
+        for (uint32_t i = 0; i < n; ++i) {
+            uint32_t prev = sa[i] + n - h;
+            if (prev >= n) prev -= n;
+            tmp_sa[i] = prev;
+        }
+
+        std::fill(cnt.begin(), cnt.begin() + classes, 0U);
+        for (uint32_t i = 0; i < n; ++i) {
+            cnt[rk[tmp_sa[i]]]++;
+        }
+        for (uint32_t c = 1; c < classes; ++c) {
+            cnt[c] += cnt[c - 1];
+        }
+        for (uint32_t i = n; i > 0; --i) {
+            uint32_t s = tmp_sa[i - 1];
+            sa[--cnt[rk[s]]] = s;
+        }
+
+        tmp_rk[sa[0]] = 0;
+        classes = 1;
+        for (uint32_t i = 1; i < n; ++i) {
+            uint32_t cur = sa[i];
+            uint32_t prev = sa[i - 1];
+            uint32_t cur2 = cur + h;
+            if (cur2 >= n) cur2 -= n;
+            uint32_t prev2 = prev + h;
+            if (prev2 >= n) prev2 -= n;
+            if (rk[cur] != rk[prev] || rk[cur2] != rk[prev2]) {
+                ++classes;
+            }
+            tmp_rk[cur] = classes - 1;
+        }
+        rk.swap(tmp_rk);
+    }
+
+    // Break ties among identical cyclic rotations deterministically by starting index
+    if (classes < n) {
+        uint32_t i = 0;
+        while (i < n) {
+            uint32_t j = i + 1;
+            while (j < n && rk[sa[j]] == rk[sa[i]]) {
+                ++j;
+            }
+            if (j - i > 1) {
+                std::sort(sa.begin() + i, sa.begin() + j);
+            }
+            i = j;
+        }
+    }
 
     uint32_t primary_index = 0;
     uint8_t mtf[256];
     for (int i = 0; i < 256; ++i) mtf[i] = static_cast<uint8_t>(i);
 
-    for (size_t i = 0; i < len; ++i) {
-        if (idx[i] == 0) primary_index = static_cast<uint32_t>(i);
-        uint8_t sym = dbl[idx[i] + len - 1];
+    for (uint32_t i = 0; i < n; ++i) {
+        uint32_t rot = sa[i];
+        if (rot == 0) primary_index = i;
+        uint8_t sym = in[rot == 0 ? (n - 1) : (rot - 1)];
         uint8_t rank = 0;
         while (mtf[rank] != sym) ++rank;
         out[i] = rank;

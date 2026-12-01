@@ -93,6 +93,11 @@ class TaskStorage:
                 );
                 """
             )
+        if os.name != "nt" and os.path.isfile(self.db_path):
+            try:
+                os.chmod(self.db_path, 0o600)
+            except OSError:
+                pass
 
     def list_tasks(self) -> List[Dict[str, Any]]:
         with self._lock, self._connect() as conn:
@@ -291,6 +296,45 @@ class TaskStorage:
                 "SELECT password_secret FROM tasks WHERE id = ?", (task_id,)
             ).fetchone()
             return row["password_secret"] if row else None
+
+    def sync_live_directory_aging(
+        self,
+        task_id: str,
+        queue_snapshot: List[Dict[str, Any]],
+        generation: int = 0,
+    ) -> None:
+        with self._lock, self._connect() as conn:
+            conn.execute("DELETE FROM live_directory_aging WHERE task_id = ?", (task_id,))
+            rows = [
+                (
+                    task_id,
+                    str(item.get("rel_path", "/")),
+                    int(item.get("own_max_mtime_ns", 0)),
+                    int(item.get("subtree_max_mtime_ns", 0)),
+                    int(item.get("dirty_count", 0)),
+                    int(item.get("dirty_bytes", 0)),
+                    int(generation),
+                )
+                for item in queue_snapshot
+            ]
+            if rows:
+                conn.executemany(
+                    """
+                    INSERT INTO live_directory_aging (
+                        task_id, dir_rel_path, own_max_mtime_ns, subtree_max_mtime_ns,
+                        dirty_files_count, dirty_bytes, last_compressed_gen
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    rows,
+                )
+
+    def list_live_directory_aging(self, task_id: str) -> List[Dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM live_directory_aging WHERE task_id = ? ORDER BY own_max_mtime_ns ASC",
+                (task_id,),
+            ).fetchall()
+            return [dict(r) for r in rows]
 
     @staticmethod
     def _row_to_task_dict(row: sqlite3.Row) -> Dict[str, Any]:
