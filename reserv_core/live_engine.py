@@ -237,6 +237,7 @@ class DirectoryNode:
     subtree_max_mtime_ns: int = 0
     dirty_files: Dict[str, DirtyFileRecord] = field(default_factory=dict)
     compressed_files: Dict[str, Tuple[int, int, str]] = field(default_factory=dict)  # rel_path -> (size, mtime_ns, blake3_hex)
+    compressed_abs_paths: Dict[str, str] = field(default_factory=dict)  # rel_path -> abs_path
     status: str = "CLEAN"  # "COLD_QUEUED" | "COMPRESSING_NOW" | "WARM_DEFERRED" | "CLEAN"
 
     @property
@@ -460,6 +461,7 @@ class ColdFirstPriorityQueue:
                 for comp_rel in list(dnode.compressed_files.keys()):
                     if comp_rel not in seen_rel_files:
                         del dnode.compressed_files[comp_rel]
+                        dnode.compressed_abs_paths.pop(comp_rel, None)
                         self.deleted_tombstones.add(comp_rel)
                         self.pending_tombstone_sync = True
                 for dirty_rel in list(dnode.dirty_files.keys()):
@@ -505,6 +507,7 @@ class ColdFirstPriorityQueue:
             if event_type == "deleted":
                 dnode.dirty_files.pop(norm_file, None)
                 dnode.compressed_files.pop(norm_file, None)
+                dnode.compressed_abs_paths.pop(norm_file, None)
                 self.deleted_tombstones.add(norm_file)
                 self.pending_tombstone_sync = True
                 if dnode.dirty_files:
@@ -526,6 +529,7 @@ class ColdFirstPriorityQueue:
                     except OSError:
                         actual_size = 0
                 dnode.compressed_files.pop(norm_file, None)
+                dnode.compressed_abs_paths.pop(norm_file, None)
                 dnode.dirty_files[norm_file] = DirtyFileRecord(
                     abs_path=abs_file_path,
                     rel_path=norm_file,
@@ -675,36 +679,35 @@ class LiveCompressionSession:
                 }
 
             processed_files_in_dir: List[str] = []
+            staged_commits: List[Tuple[str, Tuple[int, int, str], DirtyFileRecord]] = []
             target_dir_rel = "/"
+            preempted_reason: Optional[str] = None
+
+            def _preemption_check() -> bool:
+                nonlocal preempted_reason
+                if self._stop_event.is_set():
+                    preempted_reason = "Остановлено пользователем"
+                    return True
+                if not force_bypass_governor:
+                    g = self.governor.evaluate()
+                    if not g.can_compress:
+                        preempted_reason = g.reason
+                        return True
+                if coldest is not None and coldest.own_max_mtime_ns > target_dir_mtime_before:
+                    preempted_reason = (
+                        f"В папке {target_dir_rel or '/'} обнаружена модификация на лету — "
+                        f"папка отложена в конец очереди"
+                    )
+                    return True
+                return False
+
+            target_dir_mtime_before = coldest.own_max_mtime_ns if coldest is not None else 0
             if coldest is not None:
                 target_dir_rel = coldest.rel_path
-                target_dir_mtime_before = coldest.own_max_mtime_ns
                 coldest.status = "COMPRESSING_NOW"
                 self.current_compressing_dir = target_dir_rel or "/"
 
-                # Кооперативный прерыватель: проверяет и Governor, и не изменилась ли папка прямо во время сжатия
-                preempted_reason: Optional[str] = None
-
-                def _preemption_check() -> bool:
-                    nonlocal preempted_reason
-                    if self._stop_event.is_set():
-                        preempted_reason = "Остановлено пользователем"
-                        return True
-                    if not force_bypass_governor:
-                        g = self.governor.evaluate()
-                        if not g.can_compress:
-                            preempted_reason = g.reason
-                            return True
-                    # Проверяем, не стал ли другой каталог холоднее из-за модификации текущей папки
-                    if coldest.own_max_mtime_ns > target_dir_mtime_before:
-                        preempted_reason = (
-                            f"В папке {target_dir_rel or '/'} обнаружена модификация на лету — "
-                            f"папка отложена в конец очереди"
-                        )
-                        return True
-                    return False
-
-                # Выполняем перевод файлов самой холодной папки в сжатое состояние
+                # Хэшируем файлы самой холодной папки с проверкой прерывания до обновления архива
                 for rel_f, df_rec in list(coldest.dirty_files.items()):
                     if _preemption_check():
                         coldest.status = "COLD_QUEUED"
@@ -720,19 +723,25 @@ class LiveCompressionSession:
                         try:
                             with open(df_rec.abs_path, "rb") as rf:
                                 b3_hex = blake3.blake3(rf.read()).hexdigest()
-                            coldest.compressed_files[rel_f] = (df_rec.size, df_rec.mtime_ns, b3_hex)
-                            del coldest.dirty_files[rel_f]
+                            staged_commits.append((rel_f, (df_rec.size, df_rec.mtime_ns, b3_hex), df_rec))
                             processed_files_in_dir.append(rel_f)
                         except OSError:
                             pass
 
-                coldest.recompute_own_mtime()
-                self.queue._push_or_update_node(coldest)
-                self.queue._recompute_subtree_mtimes()
+            # Собираем только уже сжатые файлы + подготовленные файлы текущей самой холодной папки
+            included_abs_files: Set[str] = set()
+            for dnode in self.queue.nodes_by_id.values():
+                for comp_rel, comp_meta in dnode.compressed_files.items():
+                    abs_c = dnode.compressed_abs_paths.get(comp_rel) or os.path.join(
+                        dnode.abs_path, os.path.basename(comp_rel)
+                    )
+                    if os.path.isfile(abs_c):
+                        included_abs_files.add(os.path.realpath(abs_c))
+            for _, _, df_rec in staged_commits:
+                if os.path.isfile(df_rec.abs_path):
+                    included_abs_files.add(os.path.realpath(df_rec.abs_path))
 
-            self.queue.pending_tombstone_sync = False
-
-            # Синхронизируем актуальный слепок в `.rsvx` архив
+            # Инкрементально синхронизируем обработанные папки в `.rsvx` архив с проверкой вытеснения
             coord = OneShotBackupCoordinator(
                 solid_frame_size_mb=self.solid_frame_size_mb,
                 enable_reflate=True,
@@ -746,11 +755,39 @@ class LiveCompressionSession:
                     aead_cipher=self.aead_cipher,
                     fast_kdf=True,
                     progress_cb=self.on_progress,
+                    cancel_check=_preemption_check,
+                    included_abs_files=included_abs_files,
                 )
+            except RuntimeError as cancel_exc:
+                if coldest is not None:
+                    coldest.status = "COLD_QUEUED"
+                self.current_compressing_dir = None
+                return {
+                    "executed": False,
+                    "preempted": True,
+                    "reason": preempted_reason or str(cancel_exc),
+                    "governor": self.governor.evaluate().to_dict(),
+                    "cold_queue": self.queue.get_ordered_queue_snapshot(),
+                }
             except Exception:
+                if coldest is not None:
+                    coldest.status = "COLD_QUEUED"
+                self.current_compressing_dir = None
                 if self.on_progress:
                     self.on_progress("error", 0.0, {})
                 raise
+
+            # Фиксируем перенос файлов из dirty в compressed только после успешной записи архива
+            if coldest is not None:
+                for rel_f, comp_meta, df_rec in staged_commits:
+                    coldest.compressed_files[rel_f] = comp_meta
+                    coldest.compressed_abs_paths[rel_f] = os.path.realpath(df_rec.abs_path)
+                    coldest.dirty_files.pop(rel_f, None)
+                coldest.recompute_own_mtime()
+                self.queue._push_or_update_node(coldest)
+                self.queue._recompute_subtree_mtimes()
+
+            self.queue.pending_tombstone_sync = False
             self.last_backup_stats = stats
             self.batches_completed += 1
             self.last_sync_ts = time.time()
@@ -779,7 +816,9 @@ class LiveCompressionSession:
             while not self._stop_event.is_set():
                 try:
                     gov = self.governor.evaluate()
-                    if gov.can_compress and self.queue.peek_coldest() is not None:
+                    if gov.can_compress and (
+                        self.queue.peek_coldest() is not None or self.queue.pending_tombstone_sync
+                    ):
                         self.step_compress_coldest_folder(force_bypass_governor=False)
                 except Exception:
                     if self.on_progress:

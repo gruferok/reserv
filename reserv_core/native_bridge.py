@@ -15,15 +15,20 @@ from typing import List, Tuple
 
 import sys
 import os
+import threading
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 LIB_NAME = "libreserv_native.dll" if sys.platform == "win32" else "libreserv_native.so"
 SO_PATH = ROOT_DIR / "bin" / LIB_NAME
 CPP_SRC = ROOT_DIR / "native" / "reserv_native.cpp"
+_PROBE_TLS = threading.local()
 
 
 def _ensure_compiled() -> ctypes.CDLL:
-    if not SO_PATH.exists():
+    needs_build = (not SO_PATH.exists()) or (
+        CPP_SRC.exists() and CPP_SRC.stat().st_mtime_ns > SO_PATH.stat().st_mtime_ns
+    )
+    if needs_build:
         SO_PATH.parent.mkdir(parents=True, exist_ok=True)
         gxx = "g++"
         if sys.platform == "win32":
@@ -296,7 +301,11 @@ def extract_features_24(
         t0 = time.perf_counter()
         c_lz4 = lz4.block.compress(probe, mode="fast", acceleration=4, store_size=False)
         dt = max(1e-6, time.perf_counter() - t0)
-        c_zstd1 = zstd.ZstdCompressor(level=1).compress(probe)
+        z_cctx = getattr(_PROBE_TLS, "zstd1", None)
+        if z_cctx is None:
+            z_cctx = zstd.ZstdCompressor(level=1)
+            _PROBE_TLS.zstd1 = z_cctx
+        c_zstd1 = z_cctx.compress(probe)
         r_lz4 = len(c_lz4) / n
         r_zstd1 = len(c_zstd1) / n
         feats[20] = r_lz4

@@ -421,7 +421,14 @@ def _deconstruct_stream_archive(
             gz_body = data[hdr_len:-8]
             gz_tail = data[-8:]
             matched_lvl = None
-            for lvl in (6, 9, 1, 5, 7, 8, 4, 3, 2):
+            xfl = data[8] if len(data) > 8 else 0
+            if xfl == 2:
+                lvl_order = (9, 6, 8, 7, 5, 4, 3, 2, 1)
+            elif xfl == 4:
+                lvl_order = (1, 2, 3, 4, 5, 6, 7, 8, 9)
+            else:
+                lvl_order = (6, 9, 1, 5, 7, 8, 4, 3, 2)
+            for lvl in lvl_order:
                 cobj = zlib.compressobj(level=lvl, method=zlib.DEFLATED, wbits=-15)
                 if cobj.compress(inflated) + cobj.flush() == gz_body:
                     matched_lvl = lvl

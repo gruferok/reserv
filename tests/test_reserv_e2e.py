@@ -1186,6 +1186,145 @@ def test_code_review_pass_8_colon_filenames_root_slash_selection_and_symlink_esc
         sanitize_relative_path("escape_link.txt", str(dest_col))
 
 
+def test_code_review_pass_9_mseg_incremental_live_crypto_and_api(tmp_path, monkeypatch) -> None:
+    import json as _json
+    import math
+    import struct
+
+    # 1. Multi-file Solid cluster prefiltering (MSEG) for PNG (CHAIN_07), WAV (CHAIN_08), JPEG (CHAIN_06), CSV (CHAIN_03)
+    mseg_src = tmp_path / "mseg_src"
+    mseg_src.mkdir()
+    for idx in range(3):
+        (mseg_src / f"img_{idx}.png").write_bytes(_make_valid_png(32 + idx * 4, 32 + idx * 4))
+        (mseg_src / f"snd_{idx}.wav").write_bytes(_make_valid_stereo_wav(512 + idx * 128))
+        (mseg_src / f"pic_{idx}.jpg").write_bytes(
+            b"\xFF\xD8\xFF\xE0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00"
+            + b"\xFF\xDA\x00\x08\x01\x01\x00\x00\x3F\x00"
+            + (f"scan_{idx}_".encode("ascii") + b"\x12\xFF\x00\x34") * 80
+            + b"\xFF\xD9"
+        )
+    # Heterogeneous CSVs with different column counts (3 cols vs 5 cols)
+    (mseg_src / "a_3cols.csv").write_text(
+        "id,name,val\n" + "".join(f"{i},u{i},{i*2}\n" for i in range(60)), encoding="utf-8"
+    )
+    (mseg_src / "b_5cols.csv").write_text(
+        "ts,host,cpu,mem,ok\n" + "".join(f"10:{i:02d},n1,{i},64,1\n" for i in range(60)), encoding="utf-8"
+    )
+
+    mseg_arch = tmp_path / "mseg.rsvx"
+    mseg_dest = tmp_path / "mseg_restored"
+    coord = OneShotBackupCoordinator(solid_frame_size_mb=8, enable_reflate=False, enable_dedup=False)
+    bstats = coord.create_backup(source_paths=[str(mseg_src)], output_archive_path=str(mseg_arch), fast_kdf=True)
+    assert bstats.total_files == 11
+
+    rc = RestoreCoordinator()
+    sb, tail, cat, _ = rc.inspect_archive(str(mseg_arch))
+    # Ensure MSEG segmented prefilter engaged in CHAIN_07 / CHAIN_08 / CHAIN_03 Solid frames
+    aux_headers = [
+        bytes.fromhex(st.get("aux_hex", ""))[:4]
+        for cr in cat.chain_recipes
+        for st in cr.stages
+        if st.get("aux_hex")
+    ]
+    assert b"MSEG" in aux_headers
+
+    rstats = rc.restore(archive_path=str(mseg_arch), destination_path=str(mseg_dest))
+    assert rstats.restored_files == 11
+    for p in mseg_src.iterdir():
+        assert (mseg_dest / p.name).read_bytes() == p.read_bytes()
+
+    # 2. CS01 binary framing + legacy JSON backward compatibility in ColumnarSplit + fast zero_run
+    csv_sample = b"a,b,c\n" + b"".join(f"{i},row_{i},{i*10}\n".encode("utf-8") for i in range(50))
+    cs_data, cs_aux = columnar_split_forward(csv_sample)
+    assert cs_aux.startswith(b"CS01")
+    assert columnar_split_inverse(cs_data, cs_aux) == csv_sample
+
+    legacy_payload = _json.dumps({"cols": ["1\x002", "a\x00b", "x\x00y"], "endings": ["\n", "\n"], "raw_rows": []}).encode("utf-8")
+    legacy_aux = _json.dumps({"mode": "delim", "delim": ",", "num_fields": 3, "flags": [0, 0]}).encode("utf-8")
+    assert columnar_split_inverse(legacy_payload, legacy_aux) == b"1,a,x\n2,b,y\n"
+
+    zeros = b"ABC" + b"\x00" * 70000 + b"XYZ" + b"\x00" * 300 + b"END"
+    z_fwd, z_aux = zero_run_forward(zeros)
+    assert zero_run_inverse(z_fwd, z_aux) == zeros
+
+    # 3. Strict cipher_id validation in crypto module
+    with pytest.raises(ValueError, match="cipher_id"):
+        create_key_hierarchy("pw", cipher_id=99, fast_kdf=True)
+    with pytest.raises(ValueError, match="cipher_id"):
+        encrypt_frame_payload(99, b"\x00" * 32, 1, b"abc", b"A" * 34)
+    with pytest.raises(ValueError, match="cipher_id"):
+        decrypt_frame_payload(99, b"\x00" * 32, b"\x00" * 24, b"abc", b"\x00" * 16, b"A" * 34)
+
+    # 4. LiveCompressionSession incremental archiving (1 folder per step, not entire tree) + preemption safety
+    inc_root = tmp_path / "inc_live"
+    now = time.time()
+    for idx in range(1, 5):
+        d = inc_root / f"dir_{idx:02d}"
+        d.mkdir(parents=True)
+        fp = d / f"f_{idx:02d}.txt"
+        fp.write_text(f"incremental file {idx}\n" * 30, encoding="utf-8")
+        mt = now - (5 - idx) * 3600
+        os.utime(fp, (mt, mt))
+        os.utime(d, (mt, mt))
+
+    inc_arch = tmp_path / "inc.rsvx"
+    inc_gov = ResourceAndIdleGovernor()
+    inc_gov.set_simulation_metrics(cpu_pct=15.0, idle_sec=1200.0)
+    inc_sess = LiveCompressionSession(
+        task_id="inc-live-test",
+        source_paths=[str(inc_root)],
+        output_archive_path=str(inc_arch),
+        governor=inc_gov,
+    )
+    step1 = inc_sess.step_compress_coldest_folder()
+    assert step1["executed"] is True
+    assert step1["compressed_dir"] == "dir_01"
+    assert step1["backup_stats"]["total_files"] == 1
+
+    # Simulate sudden user activity before step 2 -> preempted cleanly, dir_02 stays queued
+    inc_gov.notify_user_activity()
+    step2_preempt = inc_sess.step_compress_coldest_folder()
+    assert step2_preempt["executed"] is False
+    assert inc_sess.queue.peek_coldest().rel_path == "dir_02"
+
+    # Resume idle -> step 2 processes dir_02, archive now holds exactly 2 files
+    inc_gov.set_simulation_metrics(cpu_pct=15.0, idle_sec=1200.0)
+    step2 = inc_sess.step_compress_coldest_folder()
+    assert step2["executed"] is True
+    assert step2["compressed_dir"] == "dir_02"
+    assert step2["backup_stats"]["total_files"] == 2
+
+    # 5. Server new routes: GET /tasks/{id}/runs, governor clear_simulation, analyze chain_summary
+    monkeypatch.setattr(server_module, "storage", TaskStorage(str(tmp_path / "api9.sqlite3")))
+    monkeypatch.setattr(server_module, "live_sessions", {})
+    with TestClient(app) as client:
+        r_clr = client.post("/api/v1/telemetry/governor/simulate", json={"clear_simulation": True})
+        assert r_clr.status_code == 200
+        assert r_clr.json()["simulation_override"] is None
+
+        r_an = client.post("/api/v1/analyze/preview", json={"target_path": str(mseg_src)})
+        assert r_an.status_code == 200
+        an_data = r_an.json()
+        assert an_data["truncated"] is False
+        assert "CHAIN_07" in an_data["chain_summary"]
+
+        t_res = client.post(
+            "/api/v1/tasks",
+            json={
+                "name": "Pass 9 API runs test",
+                "task_mode": "ONE_SHOT_MAX",
+                "source_paths": [str(mseg_src)],
+                "output_archive_path": str(tmp_path / "api9.rsvx"),
+            },
+        )
+        tid = t_res.json()["task"]["id"]
+        client.post(f"/api/v1/tasks/{tid}/start")
+        r_runs = client.get(f"/api/v1/tasks/{tid}/runs")
+        assert r_runs.status_code == 200
+        assert len(r_runs.json()["runs"]) == 1
+
+
+
 
 
 

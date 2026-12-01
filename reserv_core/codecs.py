@@ -66,7 +66,6 @@ CANONICAL_CHAINS: Dict[str, Dict[str, Any]] = {
         "target_class": "Исходный код проектов (.rs, .cpp, .py, .ts, .js, .go, .java, .html, .css)",
         "stages": [
             {"stage": TransformStageName.WRT},
-            {"stage": TransformStageName.ROLZ, "dict_size_mb": 64},
             {
                 "stage": TransformStageName.LZMA2,
                 "dict_size": 64 * 1024 * 1024,
@@ -589,6 +588,82 @@ def execute_stage_inverse(
     return data
 
 
+_STRUCTURED_SEGMENT_STAGES = {
+    TransformStageName.COLUMNAR_SPLIT,
+    TransformStageName.PNG_UNFILTER_YCGCO,
+    TransformStageName.RIFF_PCM_MIDSIDE,
+    TransformStageName.JPEG_XL_LOSSLESS,
+}
+
+
+def _execute_stage_forward_segmented(
+    stage_spec: Dict[str, Any],
+    data: bytes,
+    segment_lengths: List[int],
+    zstd_dict_bytes: Optional[bytes] = None,
+) -> Tuple[bytes, bytes, List[int]]:
+    """
+    Применяет структурированный префильтр (PNG/WAV/JPEG/Columnar) независимо к каждому файлу
+    внутри Solid-кластера, объединяя трансформированные потоки для общего контекстного сжатия.
+    """
+    sname = stage_spec["stage"]
+    if (
+        sname not in _STRUCTURED_SEGMENT_STAGES
+        or len(segment_lengths) <= 1
+        or sum(segment_lengths) != len(data)
+    ):
+        t_out, aux = execute_stage_forward(stage_spec, data, zstd_dict_bytes=zstd_dict_bytes)
+        return t_out, aux, [len(t_out)]
+
+    out_parts: List[bytes] = []
+    new_lengths: List[int] = []
+    aux_entries: List[Tuple[int, bytes]] = []
+    pos = 0
+    for seg_len in segment_lengths:
+        seg = data[pos : pos + seg_len]
+        pos += seg_len
+        t_seg, a_seg = execute_stage_forward(stage_spec, seg, zstd_dict_bytes=zstd_dict_bytes)
+        out_parts.append(t_seg)
+        new_lengths.append(len(t_seg))
+        aux_entries.append((len(t_seg), a_seg))
+
+    if all(len(a_seg) == 0 for _, a_seg in aux_entries):
+        return b"".join(out_parts), b"", new_lengths
+
+    meta_buf = bytearray(struct.pack("<I", len(aux_entries)))
+    for t_len, a_seg in aux_entries:
+        meta_buf.extend(struct.pack("<II", t_len, len(a_seg)))
+        meta_buf.extend(a_seg)
+    aux_all = b"MSEG" + zstd.ZstdCompressor(level=19).compress(bytes(meta_buf))
+    return b"".join(out_parts), aux_all, new_lengths
+
+
+def _execute_stage_inverse_segmented(
+    stage_spec: Dict[str, Any],
+    data: bytes,
+    aux: bytes,
+    zstd_dict_bytes: Optional[bytes] = None,
+) -> bytes:
+    if aux.startswith(b"MSEG") and stage_spec["stage"] in _STRUCTURED_SEGMENT_STAGES:
+        raw_meta = zstd.ZstdDecompressor().decompress(aux[4:])
+        count = struct.unpack_from("<I", raw_meta, 0)[0]
+        m_pos = 4
+        d_pos = 0
+        restored_parts: List[bytes] = []
+        for _ in range(count):
+            t_len, a_len = struct.unpack_from("<II", raw_meta, m_pos)
+            m_pos += 8
+            a_seg = raw_meta[m_pos : m_pos + a_len]
+            m_pos += a_len
+            t_seg = data[d_pos : d_pos + t_len]
+            d_pos += t_len
+            restored_parts.append(
+                execute_stage_inverse(stage_spec, t_seg, a_seg, zstd_dict_bytes=zstd_dict_bytes)
+            )
+        return b"".join(restored_parts)
+    return execute_stage_inverse(stage_spec, data, aux, zstd_dict_bytes=zstd_dict_bytes)
+
+
 # ============================================================================
 # Конвейерное выполнение цепочки сжатия (DAG Forward & Inverse + Zero-Inflation Guard)
 # ============================================================================
@@ -596,6 +671,7 @@ def execute_pipeline_forward(
     chain_id: str,
     raw_data: bytes,
     zstd_dict_bytes: Optional[bytes] = None,
+    segment_lengths: Optional[List[int]] = None,
 ) -> Tuple[bytes, List[Dict[str, Any]]]:
     """
     Прогоняет блок `raw_data` через стадии выбранной цепочки `chain_id`.
@@ -606,13 +682,20 @@ def execute_pipeline_forward(
     stages = chain_def["stages"]
 
     current = raw_data
+    cur_segments = list(segment_lengths) if segment_lengths else [len(raw_data)]
     executed_stages: List[Dict[str, Any]] = []
 
     for st in stages:
         if st["stage"] == TransformStageName.REFLATE_CONTAINER:
             # Стадия Reflate обрабатывается на уровне деконструктора контейнеров
             continue
-        transformed, aux = execute_stage_forward(st, current, zstd_dict_bytes=zstd_dict_bytes)
+        if len(cur_segments) > 1 and st["stage"] in _STRUCTURED_SEGMENT_STAGES:
+            transformed, aux, cur_segments = _execute_stage_forward_segmented(
+                st, current, cur_segments, zstd_dict_bytes=zstd_dict_bytes
+            )
+        else:
+            transformed, aux = execute_stage_forward(st, current, zstd_dict_bytes=zstd_dict_bytes)
+            cur_segments = [len(transformed)]
         executed_stages.append(
             {
                 "stage": st["stage"],
@@ -643,5 +726,5 @@ def execute_pipeline_inverse(
     for st_entry in reversed(executed_stages):
         spec = {"stage": st_entry["stage"], **st_entry.get("params", {})}
         aux = bytes.fromhex(st_entry.get("aux_hex", ""))
-        current = execute_stage_inverse(spec, current, aux, zstd_dict_bytes=zstd_dict_bytes)
+        current = _execute_stage_inverse_segmented(spec, current, aux, zstd_dict_bytes=zstd_dict_bytes)
     return current

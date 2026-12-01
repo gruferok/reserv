@@ -3,159 +3,344 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>RESERV — Панель управления интеллектуальным резервным копированием и сжатием (.rsvx)</title>
+  <title>RESERV — Панель управления интеллектуальным резервным копированием (.rsvx)</title>
   <style>
     :root {
-      --bg-main: #0b0f19;
-      --bg-card: #131b2e;
-      --bg-card-hover: #18233c;
-      --bg-input: #0e1525;
-      --border: #23304d;
-      --text-primary: #e2e8f0;
+      --bg-canvas: #0b0f17;
+      --bg-surface: #111826;
+      --bg-elevated: #161f30;
+      --bg-input: #0d131f;
+      --bg-hover: #1b2538;
+      --border: #243044;
+      --border-strong: #32435e;
+      --text-primary: #edf2f7;
       --text-secondary: #94a3b8;
+      --text-muted: #64748b;
       --accent: #38bdf8;
-      --accent-hover: #0ea5e9;
+      --accent-strong: #0284c7;
+      --accent-soft: rgba(56, 189, 248, 0.12);
       --success: #10b981;
+      --success-soft: rgba(16, 185, 129, 0.12);
       --warning: #f59e0b;
+      --warning-soft: rgba(245, 158, 11, 0.12);
       --danger: #ef4444;
-      --purple: #a855f7;
-      --cold: #06b6d4;
-      --warm: #f97316;
+      --danger-soft: rgba(239, 68, 68, 0.12);
+      --font-sans: "Plus Jakarta Sans", "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
+      --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --radius-sm: 6px;
+      --radius-md: 8px;
+      --radius-lg: 12px;
+      --sidebar-w: 256px;
     }
 
-    * {
+    *, *::before, *::after {
       box-sizing: border-box;
       margin: 0;
       padding: 0;
     }
 
+    html, body {
+      height: 100%;
+    }
+
     body {
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
-      background: var(--bg-main);
+      font-family: var(--font-sans);
+      background: var(--bg-canvas);
       color: var(--text-primary);
+      font-size: 14px;
       line-height: 1.5;
+      letter-spacing: 0.005em;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .mono, code, pre {
+      font-family: var(--font-mono);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .num {
+      font-variant-numeric: tabular-nums;
+    }
+
+    button, input, select {
+      font-family: inherit;
+    }
+
+    :focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+
+    /* App Shell */
+    .app-shell {
+      display: grid;
+      grid-template-columns: var(--sidebar-w) minmax(0, 1fr);
       min-height: 100vh;
     }
 
-    header {
-      background: linear-gradient(90deg, #0f172a 0%, #162038 100%);
-      border-bottom: 1px solid var(--border);
-      padding: 14px 24px;
+    .sidebar {
+      background: var(--bg-surface);
+      border-right: 1px solid var(--border);
+      padding: 20px 16px;
       display: flex;
-      align-items: center;
-      justify-content: space-between;
-      flex-wrap: wrap;
-      gap: 16px;
+      flex-direction: column;
+      gap: 24px;
       position: sticky;
       top: 0;
-      z-index: 50;
+      height: 100vh;
+      overflow-y: auto;
     }
 
     .brand {
       display: flex;
       align-items: center;
       gap: 12px;
+      padding: 4px 6px;
     }
 
-    .brand-logo {
-      width: 38px;
-      height: 38px;
-      border-radius: 10px;
-      background: linear-gradient(135deg, #0284c7, #6366f1);
+    .brand-mark {
+      width: 34px;
+      height: 34px;
+      border-radius: var(--radius-md);
+      background: var(--accent-strong);
+      color: #ffffff;
       display: flex;
       align-items: center;
       justify-content: center;
-      font-weight: 800;
-      font-size: 18px;
-      color: #fff;
-      box-shadow: 0 4px 12px rgba(2, 132, 199, 0.35);
-    }
-
-    .brand-title {
-      font-size: 18px;
       font-weight: 700;
-      letter-spacing: 0.4px;
+      font-size: 16px;
+      flex-shrink: 0;
     }
 
-    .brand-sub {
-      font-size: 12px;
-      color: var(--text-secondary);
-    }
-
-    .gov-pill-bar {
-      display: flex;
-      align-items: center;
-      gap: 12px;
-      flex-wrap: wrap;
-    }
-
-    .pill {
-      padding: 6px 12px;
-      border-radius: 999px;
-      font-size: 12px;
-      font-weight: 600;
-      background: var(--bg-input);
-      border: 1px solid var(--border);
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-    }
-
-    .pill.ok {
-      border-color: rgba(16, 185, 129, 0.5);
-      color: #34d399;
-      background: rgba(16, 185, 129, 0.1);
-    }
-
-    .pill.warn {
-      border-color: rgba(245, 158, 11, 0.5);
-      color: #fbbf24;
-      background: rgba(245, 158, 11, 0.1);
-    }
-
-    .pill.err {
-      border-color: rgba(239, 68, 68, 0.5);
-      color: #f87171;
-      background: rgba(239, 68, 68, 0.1);
-    }
-
-    .container {
-      max-width: 1480px;
-      margin: 0 auto;
-      padding: 20px 24px 60px;
-    }
-
-    .nav-tabs {
-      display: flex;
-      gap: 8px;
-      border-bottom: 1px solid var(--border);
-      margin-bottom: 20px;
-      overflow-x: auto;
-      padding-bottom: 8px;
-    }
-
-    .tab-btn {
-      background: transparent;
-      color: var(--text-secondary);
-      border: 1px solid transparent;
-      padding: 10px 18px;
-      border-radius: 8px;
-      cursor: pointer;
-      font-weight: 600;
-      font-size: 14px;
-      transition: all 0.15s;
+    .brand-name {
+      font-size: 16px;
+      font-weight: 700;
+      letter-spacing: 0.03em;
+      color: var(--text-primary);
       white-space: nowrap;
     }
 
-    .tab-btn:hover {
-      color: var(--text-primary);
-      background: var(--bg-card);
+    .brand-caption {
+      font-size: 12px;
+      color: var(--text-secondary);
+      white-space: nowrap;
     }
 
-    .tab-btn.active {
-      color: #fff;
-      background: linear-gradient(135deg, rgba(56, 189, 248, 0.2), rgba(99, 102, 241, 0.2));
-      border-color: var(--accent);
+    .sidebar-nav {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .nav-label {
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--text-muted);
+      padding: 0 10px 6px;
+      letter-spacing: 0.04em;
+    }
+
+    .nav-item {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      width: 100%;
+      padding: 10px 12px;
+      border-radius: var(--radius-md);
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text-secondary);
+      font-size: 13.5px;
+      font-weight: 500;
+      text-align: left;
+      cursor: pointer;
+      transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .nav-item svg {
+      width: 16px;
+      height: 16px;
+      flex-shrink: 0;
+      opacity: 0.8;
+    }
+
+    .nav-item:hover {
+      background: var(--bg-hover);
+      color: var(--text-primary);
+    }
+
+    .nav-item.active {
+      background: var(--accent-soft);
+      border-color: rgba(56, 189, 248, 0.35);
+      color: #ffffff;
+      font-weight: 600;
+    }
+
+    .nav-item.active svg {
+      color: var(--accent);
+      opacity: 1;
+    }
+
+    .sidebar-summary {
+      margin-top: auto;
+      border-top: 1px solid var(--border);
+      padding-top: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      font-size: 12px;
+      color: var(--text-secondary);
+    }
+
+    .sidebar-kv {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .sidebar-kv strong {
+      color: var(--text-primary);
+      font-weight: 600;
+      text-align: right;
+      white-space: nowrap;
+    }
+
+    /* Main Column */
+    .main-col {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+    }
+
+    .topbar {
+      background: var(--bg-surface);
+      border-bottom: 1px solid var(--border);
+      padding: 12px 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 20px;
+      position: sticky;
+      top: 0;
+      z-index: 40;
+    }
+
+    .topbar-left {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      min-width: 0;
+      flex: 1 1 auto;
+    }
+
+    .topbar-left > div {
+      min-width: 0;
+    }
+
+    .topbar-crumb {
+      font-size: 14px;
+      font-weight: 600;
+      color: var(--text-primary);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .topbar-sub {
+      font-size: 12px;
+      color: var(--text-secondary);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .topbar-telemetry {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: nowrap;
+      flex-shrink: 0;
+      justify-content: flex-end;
+    }
+
+    .telemetry-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12.5px;
+      color: var(--text-secondary);
+      white-space: nowrap;
+    }
+
+    .telemetry-val {
+      font-family: var(--font-mono);
+      font-weight: 600;
+      color: var(--text-primary);
+    }
+
+    .telemetry-val.ok { color: #34d399; }
+    .telemetry-val.warn { color: #fbbf24; }
+    .telemetry-val.err { color: #f87171; }
+
+    .ws-state {
+      font-size: 12px;
+      color: var(--text-secondary);
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      white-space: nowrap;
+    }
+
+    .ws-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--text-muted);
+      flex-shrink: 0;
+    }
+
+    .ws-dot.connected { background: var(--success); }
+    .ws-dot.reconnecting { background: var(--warning); }
+
+    /* Mobile Header Nav (hidden on desktop) */
+    .mobile-tabs {
+      display: none;
+      background: var(--bg-surface);
+      border-bottom: 1px solid var(--border);
+      padding: 8px 14px;
+      gap: 6px;
+      overflow-x: auto;
+    }
+
+    .mobile-tab-btn {
+      padding: 7px 9px;
+      border-radius: var(--radius-sm);
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text-secondary);
+      font-size: 12px;
+      font-weight: 600;
+      white-space: nowrap;
+      flex: 1 1 auto;
+      text-align: center;
+      cursor: pointer;
+    }
+
+    .mobile-tab-btn.active {
+      background: var(--accent-soft);
+      border-color: rgba(56, 189, 248, 0.35);
+      color: #ffffff;
+    }
+
+    .workspace {
+      padding: 24px;
+      max-width: 1360px;
+      width: 100%;
+      margin: 0 auto;
     }
 
     .tab-panel {
@@ -166,143 +351,389 @@
       display: block;
     }
 
-    .grid-2 {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 20px;
+    /* Section Header */
+    .section-intro {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-end;
+      gap: 16px;
+      margin-bottom: 20px;
+      flex-wrap: wrap;
     }
 
-    .grid-3 {
+    .section-title {
+      font-size: 20px;
+      font-weight: 700;
+      color: var(--text-primary);
+      text-wrap: balance;
+    }
+
+    .section-desc {
+      font-size: 13px;
+      color: var(--text-secondary);
+      margin-top: 2px;
+      max-width: 72ch;
+    }
+
+    /* Grids & Panels (Single-Elevation Depth) */
+    .grid-2 {
       display: grid;
-      grid-template-columns: repeat(3, 1fr);
-      gap: 16px;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 20px;
+      margin-bottom: 20px;
     }
 
     .grid-4 {
       display: grid;
-      grid-template-columns: repeat(4, 1fr);
-      gap: 16px;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 14px;
     }
 
-    @media (max-width: 1024px) {
-      .grid-2, .grid-3, .grid-4 {
-        grid-template-columns: 1fr;
-      }
-    }
-
-    .card {
-      background: var(--bg-card);
+    .panel {
+      background: var(--bg-surface);
       border: 1px solid var(--border);
-      border-radius: 12px;
-      padding: 18px 20px;
-      margin-bottom: 18px;
+      border-radius: var(--radius-lg);
+      padding: 20px;
+      margin-bottom: 20px;
     }
 
-    .card-header {
+    .grid-2 > .panel {
+      margin-bottom: 0;
+    }
+
+    .panel-head {
       display: flex;
-      align-items: center;
+      align-items: flex-start;
       justify-content: space-between;
-      margin-bottom: 14px;
       gap: 12px;
+      margin-bottom: 16px;
       flex-wrap: wrap;
     }
 
-    .card-title {
-      font-size: 16px;
-      font-weight: 700;
-      color: #f8fafc;
+    .panel-title {
+      font-size: 15.5px;
+      font-weight: 650;
+      color: var(--text-primary);
     }
 
-    .card-sub {
-      font-size: 12px;
+    .panel-sub {
+      font-size: 12.5px;
       color: var(--text-secondary);
       margin-top: 2px;
     }
 
-    .stat-box {
-      background: var(--bg-input);
-      border: 1px solid var(--border);
-      border-radius: 10px;
+    /* KPI Strip without nested boxes */
+    .kpi-strip {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      border-top: 1px solid var(--border);
+      border-bottom: 1px solid var(--border);
+      margin: 14px 0;
+    }
+
+    .kpi-cell {
       padding: 12px 14px;
+      border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 4px;
     }
 
-    .stat-label {
-      font-size: 11px;
-      text-transform: uppercase;
-      letter-spacing: 0.5px;
+    .kpi-cell:last-child {
+      border-right: none;
+    }
+
+    .kpi-label {
+      font-size: 11.5px;
       color: var(--text-secondary);
+      margin-bottom: 4px;
     }
 
-    .stat-val {
-      font-size: 20px;
-      font-weight: 700;
-      margin-top: 4px;
-      color: var(--accent);
+    .kpi-val {
+      font-size: 16px;
+      font-weight: 650;
+      color: var(--text-primary);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .kpi-val.accent { color: var(--accent); }
+    .kpi-val.ok { color: #34d399; }
+
+    /* Forms */
+    .form-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 14px;
+    }
+
+    .form-group {
+      margin-bottom: 14px;
+    }
+
+    .form-grid .form-group {
+      margin-bottom: 0;
+    }
+
+    .form-group label {
+      display: block;
+      font-size: 12.5px;
+      font-weight: 550;
+      color: var(--text-secondary);
+      margin-bottom: 6px;
+    }
+
+    input[type="text"],
+    input[type="password"],
+    input[type="number"],
+    input[type="search"],
+    select {
+      width: 100%;
+      padding: 9px 12px;
+      border-radius: var(--radius-md);
+      border: 1px solid var(--border);
+      background: var(--bg-input);
+      color: var(--text-primary);
+      font-size: 13.5px;
+      transition: border-color 0.15s ease;
+    }
+
+    input:focus, select:focus {
+      outline: none;
+      border-color: var(--accent);
+    }
+
+    .input-with-action {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+    }
+
+    /* Buttons */
+    .btn-row {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      align-items: center;
     }
 
     .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
       padding: 8px 14px;
-      border-radius: 8px;
+      min-height: 36px;
+      border-radius: var(--radius-md);
       border: 1px solid var(--border);
-      background: var(--bg-input);
+      background: var(--bg-elevated);
       color: var(--text-primary);
       font-size: 13px;
       font-weight: 600;
       cursor: pointer;
-      transition: all 0.15s;
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
+      white-space: nowrap;
+      flex-shrink: 0;
+      transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease, opacity 0.15s ease;
     }
 
-    .btn:hover {
-      background: var(--bg-card-hover);
-      border-color: var(--accent);
+    .btn:hover:not(:disabled) {
+      background: var(--bg-hover);
+      border-color: var(--border-strong);
+    }
+
+    .btn:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+
+    .btn svg {
+      width: 14px;
+      height: 14px;
+      flex-shrink: 0;
     }
 
     .btn-primary {
-      background: #0284c7;
-      border-color: #0ea5e9;
-      color: #fff;
+      background: var(--accent-strong);
+      border-color: var(--accent);
+      color: #ffffff;
     }
 
-    .btn-primary:hover {
+    .btn-primary:hover:not(:disabled) {
       background: #0369a1;
+      border-color: var(--accent);
     }
 
     .btn-success {
-      background: #059669;
-      border-color: #10b981;
-      color: #fff;
+      background: #047857;
+      border-color: var(--success);
+      color: #ffffff;
     }
 
-    .btn-success:hover {
-      background: #047857;
+    .btn-success:hover:not(:disabled) {
+      background: #065f46;
     }
 
     .btn-warn {
-      background: rgba(245, 158, 11, 0.18);
-      border-color: rgba(245, 158, 11, 0.6);
+      background: var(--warning-soft);
+      border-color: rgba(245, 158, 11, 0.5);
       color: #fbbf24;
     }
 
+    .btn-warn:hover:not(:disabled) {
+      background: rgba(245, 158, 11, 0.22);
+    }
+
     .btn-danger {
-      background: rgba(239, 68, 68, 0.15);
-      border-color: rgba(239, 68, 68, 0.5);
-      color: #f87171;
+      background: var(--danger-soft);
+      border-color: rgba(239, 68, 68, 0.45);
+      color: #fca5a5;
+    }
+
+    .btn-danger:hover:not(:disabled) {
+      background: rgba(239, 68, 68, 0.22);
+    }
+
+    .btn-ghost {
+      background: transparent;
+      border-color: transparent;
+      color: var(--text-secondary);
+    }
+
+    .btn-ghost:hover:not(:disabled) {
+      background: var(--bg-hover);
+      color: var(--text-primary);
     }
 
     .btn-sm {
-      padding: 5px 10px;
-      font-size: 12px;
+      padding: 6px 11px;
+      min-height: 32px;
+      font-size: 12.5px;
     }
 
+    /* Segmented Filter Controls */
+    .seg-group {
+      display: inline-flex;
+      padding: 3px;
+      background: var(--bg-input);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      gap: 2px;
+    }
+
+    .seg-btn {
+      padding: 5px 11px;
+      border-radius: 5px;
+      border: none;
+      background: transparent;
+      color: var(--text-secondary);
+      font-size: 12.5px;
+      font-weight: 550;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background 0.15s ease, color 0.15s ease;
+    }
+
+    .seg-btn.active {
+      background: var(--bg-elevated);
+      color: var(--text-primary);
+    }
+
+    /* Task List (hairline separated rows, zero card sandwiches) */
+    .task-list {
+      display: flex;
+      flex-direction: column;
+      border-top: 1px solid var(--border);
+    }
+
+    .task-row {
+      padding: 18px 0;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .task-row:last-child {
+      border-bottom: none;
+      padding-bottom: 4px;
+    }
+
+    .task-row-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+
+    .task-name {
+      font-size: 15.5px;
+      font-weight: 650;
+      color: var(--text-primary);
+    }
+
+    .task-meta {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-top: 4px;
+      font-size: 12.5px;
+      color: var(--text-secondary);
+    }
+
+    .meta-sep {
+      color: var(--text-muted);
+    }
+
+    .status-text { font-weight: 600; }
+    .status-text.ok { color: #34d399; }
+    .status-text.run { color: var(--accent); }
+    .status-text.warn { color: #fbbf24; }
+    .status-text.err { color: #f87171; }
+
+    .task-paths {
+      margin-top: 8px;
+      font-size: 12px;
+      color: var(--text-secondary);
+      display: flex;
+      flex-wrap: wrap;
+      gap: 16px;
+    }
+
+    .task-metrics-line {
+      margin-top: 12px;
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 12px;
+      padding: 10px 12px;
+      background: var(--bg-input);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+    }
+
+    .tm-label {
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+
+    .tm-val {
+      font-size: 13.5px;
+      font-weight: 600;
+      color: var(--text-primary);
+      margin-top: 2px;
+    }
+
+    .task-chains-foot {
+      margin-top: 8px;
+      font-size: 12px;
+      color: var(--text-secondary);
+    }
+
+    /* Progress Bar */
     .task-progress {
       margin-top: 12px;
       padding: 10px 12px;
       border: 1px solid var(--border);
-      border-radius: 9px;
-      background: rgba(14, 21, 37, 0.62);
+      border-radius: var(--radius-md);
+      background: var(--bg-input);
     }
 
     .task-progress[hidden] {
@@ -313,82 +744,98 @@
       display: flex;
       justify-content: space-between;
       gap: 12px;
-      align-items: baseline;
-      margin-bottom: 7px;
+      margin-bottom: 6px;
       font-size: 12px;
-    }
-
-    .task-progress-label {
-      color: var(--text-primary);
-      font-weight: 650;
-    }
-
-    .task-progress-meta {
-      color: var(--text-secondary);
-      text-align: right;
     }
 
     .task-progress-track {
-      height: 8px;
+      height: 6px;
+      border-radius: 3px;
+      background: #070b12;
       overflow: hidden;
-      border-radius: 999px;
-      background: #09101d;
-      border: 1px solid rgba(148, 163, 184, 0.2);
     }
 
     .task-progress-fill {
-      width: 0;
       height: 100%;
-      border-radius: inherit;
-      background: linear-gradient(90deg, #0284c7, #38bdf8, #818cf8);
-      transition: width 0.35s ease;
+      width: 0;
+      background: var(--accent);
+      transition: width 0.25s ease;
     }
 
-    .task-progress[data-status="ERROR"] .task-progress-fill {
-      background: var(--danger);
-    }
-
-    .task-progress[data-status="COMPLETED"] .task-progress-fill {
-      background: var(--success);
-    }
-
+    .task-progress[data-status="COMPLETED"] .task-progress-fill { background: var(--success); }
+    .task-progress[data-status="ERROR"] .task-progress-fill { background: var(--danger); }
     .task-progress[data-status="PAUSED"] .task-progress-fill,
-    .task-progress[data-status="WAITING"] .task-progress-fill {
-      background: var(--warning);
+    .task-progress[data-status="WAITING"] .task-progress-fill { background: var(--warning); }
+
+    /* Governor Gauges */
+    .meter-block {
+      margin-bottom: 14px;
     }
 
-    .task-progress[data-status="WAITING"] .task-progress-track {
-      background: repeating-linear-gradient(135deg, #18233c 0 8px, #202d48 8px 16px);
+    .meter-head {
+      display: flex;
+      justify-content: space-between;
+      font-size: 12.5px;
+      margin-bottom: 6px;
+      gap: 8px;
     }
 
-    .form-group {
-      margin-bottom: 12px;
+    .meter-track {
+      position: relative;
+      height: 8px;
+      background: var(--bg-input);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      overflow: visible;
     }
 
-    .form-group label {
-      display: block;
-      font-size: 12px;
-      font-weight: 600;
-      color: var(--text-secondary);
-      margin-bottom: 5px;
+    .meter-fill {
+      height: 100%;
+      border-radius: 3px;
+      background: var(--success);
+      transition: width 0.2s ease, background 0.2s ease;
     }
 
-    input[type="text"],
-    input[type="password"],
-    input[type="number"],
-    select {
-      width: 100%;
-      padding: 9px 12px;
-      border-radius: 8px;
+    .meter-fill.warn { background: var(--warning); }
+    .meter-fill.err { background: var(--danger); }
+
+    .meter-marker {
+      position: absolute;
+      top: -3px;
+      bottom: -3px;
+      width: 2px;
+      background: var(--text-secondary);
+      opacity: 0.7;
+    }
+
+    .notice-box {
+      padding: 10px 12px;
+      border-radius: var(--radius-md);
       border: 1px solid var(--border);
       background: var(--bg-input);
-      color: var(--text-primary);
-      font-size: 13px;
+      font-size: 12.5px;
+      color: var(--text-secondary);
     }
 
-    input:focus, select:focus {
-      outline: none;
-      border-color: var(--accent);
+    .notice-box.ok {
+      border-color: rgba(16, 185, 129, 0.4);
+      background: var(--success-soft);
+      color: #d1fae5;
+    }
+
+    .notice-box.err {
+      border-color: rgba(239, 68, 68, 0.4);
+      background: var(--danger-soft);
+      color: #fee2e2;
+    }
+
+    /* Tables */
+    .table-wrap {
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      overflow: auto;
+      max-height: 480px;
+      background: var(--bg-input);
     }
 
     table {
@@ -398,455 +845,857 @@
     }
 
     th, td {
-      padding: 10px 12px;
+      padding: 8px 10px;
       text-align: left;
       border-bottom: 1px solid var(--border);
+      vertical-align: middle;
     }
 
     th {
+      position: sticky;
+      top: 0;
+      z-index: 2;
+      background: var(--bg-elevated);
       color: var(--text-secondary);
+      font-size: 11.5px;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+
+    td.num-col, th.num-col {
+      text-align: right;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+
+    tbody tr:hover td {
+      background: rgba(255, 255, 255, 0.025);
+    }
+
+    tbody tr.clickable-row {
+      cursor: pointer;
+    }
+
+    tbody tr.selected-row td {
+      background: var(--accent-soft);
+    }
+
+    .code-tag {
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      font-weight: 600;
+      padding: 2px 6px;
+      border-radius: 4px;
+      border: 1px solid var(--border-strong);
+      background: var(--bg-elevated);
+      color: var(--text-primary);
+      white-space: nowrap;
+    }
+
+    .code-tag.cold { color: #38bdf8; border-color: rgba(56, 189, 248, 0.35); }
+    .code-tag.clean { color: #34d399; border-color: rgba(16, 185, 129, 0.35); }
+    .code-tag.warm { color: #fbbf24; border-color: rgba(245, 158, 11, 0.35); }
+
+    /* Chain distribution bar in Analyzer */
+    .dist-grid {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 14px;
+      margin-bottom: 14px;
+      padding: 12px 14px;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      background: var(--bg-input);
+    }
+
+    .dist-item {
+      display: flex;
+      align-items: baseline;
+      gap: 8px;
+      font-size: 12.5px;
+    }
+
+    /* Feature Inspector Drawer */
+    .feature-drawer {
+      margin-top: 16px;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      background: var(--bg-input);
+      padding: 16px;
+    }
+
+    .feature-drawer[hidden] {
+      display: none;
+    }
+
+    .feature-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 10px;
+      margin-top: 12px;
+    }
+
+    .feature-cell {
+      padding: 8px 10px;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      background: var(--bg-surface);
+    }
+
+    .feature-cell-k {
       font-size: 11px;
-      text-transform: uppercase;
-      letter-spacing: 0.5px;
-      background: rgba(14, 21, 37, 0.6);
+      color: var(--text-muted);
     }
 
-    tr:hover td {
-      background: rgba(255, 255, 255, 0.02);
+    .feature-cell-v {
+      font-family: var(--font-mono);
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--text-primary);
+      margin-top: 2px;
     }
 
-    .badge {
-      display: inline-block;
-      padding: 3px 8px;
-      border-radius: 6px;
-      font-size: 11px;
-      font-weight: 700;
+    /* Dialog Modal */
+    dialog.app-modal {
+      margin: auto;
+      padding: 0;
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-lg);
+      background: var(--bg-surface);
+      color: var(--text-primary);
+      width: min(560px, calc(100vw - 32px));
+      max-height: calc(100vh - 48px);
+      box-shadow: 0 24px 48px rgba(0, 0, 0, 0.55);
     }
 
-    .badge-cold {
-      background: rgba(6, 182, 212, 0.18);
-      color: #22d3ee;
-      border: 1px solid rgba(6, 182, 212, 0.4);
+    dialog.app-modal.wide {
+      width: min(760px, calc(100vw - 32px));
     }
 
-    .badge-warm {
-      background: rgba(249, 115, 22, 0.18);
-      color: #fb923c;
-      border: 1px solid rgba(249, 115, 22, 0.4);
+    dialog.app-modal::backdrop {
+      background: rgba(4, 7, 13, 0.72);
     }
 
-    .badge-clean {
-      background: rgba(16, 185, 129, 0.18);
-      color: #34d399;
-      border: 1px solid rgba(16, 185, 129, 0.4);
+    .modal-head {
+      padding: 16px 20px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
     }
 
-    .badge-chain {
-      background: rgba(168, 85, 247, 0.18);
-      color: #c084fc;
-      border: 1px solid rgba(168, 85, 247, 0.4);
-      font-family: monospace;
+    .modal-title {
+      font-size: 16px;
+      font-weight: 650;
     }
 
-    .mono {
-      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-      font-size: 12px;
+    .modal-body {
+      padding: 20px;
+      overflow-y: auto;
+      max-height: calc(100vh - 180px);
     }
 
+    .modal-foot {
+      padding: 14px 20px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      justify-content: flex-end;
+      gap: 10px;
+    }
+
+    /* Toast */
     .toast {
       position: fixed;
       bottom: 20px;
       right: 24px;
-      background: #1e293b;
-      border: 1px solid var(--accent);
-      color: #f8fafc;
-      padding: 12px 18px;
-      border-radius: 10px;
-      box-shadow: 0 10px 25px rgba(0, 0, 0, 0.5);
-      z-index: 100;
-      display: none;
-      max-width: 480px;
+      background: var(--bg-elevated);
+      border: 1px solid var(--border-strong);
+      color: var(--text-primary);
+      padding: 12px 16px;
+      border-radius: var(--radius-md);
+      box-shadow: 0 12px 30px rgba(0, 0, 0, 0.45);
+      z-index: 120;
+      max-width: 460px;
       font-size: 13px;
+      display: none;
     }
 
-    .scroll-box {
-      max-height: 440px;
-      overflow-y: auto;
-      border: 1px solid var(--border);
-      border-radius: 8px;
+    .toast.ok { border-color: var(--success); }
+    .toast.err { border-color: var(--danger); }
+
+    .empty-state {
+      padding: 28px 16px;
+      text-align: center;
+      color: var(--text-secondary);
+      font-size: 13.5px;
+    }
+
+    .check-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 13px;
+      color: var(--text-secondary);
+      cursor: pointer;
+    }
+
+    @media (max-width: 1024px) {
+      .app-shell {
+        grid-template-columns: 1fr;
+      }
+      .sidebar {
+        display: none;
+      }
+      .mobile-tabs {
+        display: flex;
+      }
+      .grid-2, .form-grid, .kpi-strip, .task-metrics-line, .feature-grid {
+        grid-template-columns: 1fr;
+      }
+      .kpi-cell {
+        border-right: none;
+        border-bottom: 1px solid var(--border);
+      }
+      .kpi-cell:last-child {
+        border-bottom: none;
+      }
+      .topbar {
+        padding: 10px 14px;
+        gap: 10px;
+      }
+      .topbar-telemetry {
+        display: none;
+      }
+      .workspace {
+        padding: 16px 14px 48px;
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        transition-duration: 0.01ms !important;
+      }
     }
   </style>
 </head>
 <body>
-
-  <header>
-    <div class="brand">
-      <div class="brand-logo">R</div>
-      <div>
-        <div class="brand-title">RESERV — Intelligent Backup & Lossless Compression</div>
-        <div class="brand-sub">Контейнер .rsvx • 12 цепочек сжатия • Деконструктор Reflate • Живой планировщик Cold-First</div>
+  <div class="app-shell">
+    <aside class="sidebar" aria-label="Разделы управления RESERV">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">R</div>
+        <div>
+          <div class="brand-name">RESERV</div>
+          <div class="brand-caption">Контейнер .rsvx v1.0</div>
+        </div>
       </div>
-    </div>
-    <div class="gov-pill-bar">
-      <span id="hdr-gov-state" class="pill ok">Статус Governor: Загрузка...</span>
-      <span id="hdr-cpu-pill" class="pill">ЦП: --% (Лимит &lt; 50%)</span>
-      <span id="hdr-idle-pill" class="pill">Простой: -- мин (Порог &ge; 15 мин)</span>
-    </div>
-  </header>
 
-  <div class="container">
-    <div class="nav-tabs">
-      <button class="tab-btn active" onclick="switchTab('tab-tasks', this)">1. Диспетчер задач (Варианты 1 и 2)</button>
-      <button class="tab-btn" onclick="switchTab('tab-live', this)">2. Живое сжатие и очередь «Cold-First» (20 папок)</button>
-      <button class="tab-btn" onclick="switchTab('tab-restore', this)">3. Распаковка и проводник .rsvx (BLAKE3 Bit-Exact)</button>
-      <button class="tab-btn" onclick="switchTab('tab-analyzer', this)">4. ML-Анализатор (24 признака и 12 цепочек)</button>
-    </div>
+      <nav class="sidebar-nav" role="tablist" aria-label="Основные разделы">
+        <div class="nav-label">Рабочие области</div>
+        <button class="nav-item active" role="tab" aria-selected="true" data-tab="tab-tasks" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="6" rx="1"></rect><rect x="3" y="14" width="18" height="6" rx="1"></rect></svg>
+          <span>Диспетчер задач</span>
+        </button>
+        <button class="nav-item" role="tab" aria-selected="false" data-tab="tab-live" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v4"></path><path d="M12 18v4"></path><path d="M4.93 4.93l2.83 2.83"></path><path d="M16.24 16.24l2.83 2.83"></path><path d="M2 12h4"></path><path d="M18 12h4"></path></svg>
+          <span>Очередь Cold-First</span>
+        </button>
+        <button class="nav-item" role="tab" aria-selected="false" data-tab="tab-restore" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+          <span>Проводник .rsvx</span>
+        </button>
+        <button class="nav-item" role="tab" aria-selected="false" data-tab="tab-analyzer" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline></svg>
+          <span>ML-Анализатор (24D)</span>
+        </button>
+      </nav>
 
-    <!-- ================================================================== -->
-    <!-- ВКЛАДКА 1: ДИСПЕТЧЕР ЗАДАЧ                                         -->
-    <!-- ================================================================== -->
-    <div id="tab-tasks" class="tab-panel active">
-      <div class="grid-2">
-        <!-- Форма создания новой задачи -->
-        <div class="card">
-          <div class="card-header">
+      <div class="sidebar-summary">
+        <div class="sidebar-kv">
+          <span>Задач в каталоге</span>
+          <strong class="num" id="sidebar-tasks-count">0</strong>
+        </div>
+        <div class="sidebar-kv">
+          <span>Цепочек</span>
+          <strong class="num">12 (CHAIN_01..12)</strong>
+        </div>
+        <div class="sidebar-kv">
+          <span>Верификация</span>
+          <strong>BLAKE3 + CRC64</strong>
+        </div>
+        <div class="sidebar-kv">
+          <span>Деконструкция</span>
+          <strong>Reflate (до 8 ур.)</strong>
+        </div>
+      </div>
+    </aside>
+
+    <div class="main-col">
+      <header class="topbar">
+        <div class="topbar-left">
+          <div>
+            <div class="topbar-crumb" id="topbar-title">RESERV / Диспетчер задач</div>
+            <div class="topbar-sub">Побитовое резервное копирование, AEAD-шифрование и адаптивное сжатие</div>
+          </div>
+        </div>
+
+        <div class="topbar-telemetry">
+          <span class="telemetry-item">
+            Governor:
+            <span id="hdr-gov-state" class="telemetry-val">Загрузка…</span>
+          </span>
+          <span class="meta-sep" aria-hidden="true">·</span>
+          <span class="telemetry-item">
+            ЦП:
+            <span id="hdr-cpu-val" class="telemetry-val num">--%</span>
+          </span>
+          <span class="meta-sep" aria-hidden="true">·</span>
+          <span class="telemetry-item">
+            Простой:
+            <span id="hdr-idle-val" class="telemetry-val num">-- мин</span>
+          </span>
+          <span class="meta-sep" aria-hidden="true">·</span>
+          <span class="ws-state" title="Канал телеметрии реального времени">
+            <span id="ws-dot" class="ws-dot" aria-hidden="true"></span>
+            <span id="ws-text">Подключение</span>
+          </span>
+          <button class="btn btn-sm" id="btn-refresh-all" type="button">Обновить</button>
+        </div>
+      </header>
+
+      <nav class="mobile-tabs" aria-label="Мобильная навигация">
+        <button class="mobile-tab-btn active" data-tab="tab-tasks" type="button">Задачи</button>
+        <button class="mobile-tab-btn" data-tab="tab-live" type="button">Cold-First</button>
+        <button class="mobile-tab-btn" data-tab="tab-restore" type="button">Проводник</button>
+        <button class="mobile-tab-btn" data-tab="tab-analyzer" type="button">Анализ 24D</button>
+      </nav>
+
+      <main class="workspace">
+        <!-- ВКЛАДКА 1: ДИСПЕТЧЕР ЗАДАЧ -->
+        <section id="tab-tasks" class="tab-panel active" aria-label="Диспетчер задач">
+          <div class="section-intro">
             <div>
-              <div class="card-title">Создать задачу резервного копирования / сжатия</div>
-              <div class="card-sub">Выберите Вариант 1 (Однократное максимальное сжатие) или Вариант 2 (Живое сжатие с Cold-First обходом)</div>
+              <h1 class="section-title">Диспетчер задач резервного копирования</h1>
+              <p class="section-desc">Управление заданиями Варианта 1 (максимальное Solid-сжатие) и Варианта 2 (фоновый живой обход папок Cold-First).</p>
             </div>
           </div>
-          <div class="form-group">
-            <label>Название задачи</label>
-            <input type="text" id="new-task-name" placeholder="Например: Архив рабочего проекта 2026" />
-          </div>
+
           <div class="grid-2">
-            <div class="form-group">
-              <label>Режим задачи</label>
-              <select id="new-task-mode">
-                <option value="ONE_SHOT_MAX">Вариант 1: Максимальное сжатие (One-Shot Max)</option>
-                <option value="LIVE_CONTINUOUS">Вариант 2: Живое сжатие (CPU &lt; 50%, Idle &ge; 15m, Cold-First)</option>
-              </select>
+            <div class="panel">
+              <div class="panel-head">
+                <div>
+                  <div class="panel-title">Новая задача архивации</div>
+                  <div class="panel-sub">Укажите исходную директорию, целевой контейнер .rsvx и параметры шифрования</div>
+                </div>
+              </div>
+
+              <form id="create-task-form" novalidate>
+                <div class="form-group">
+                  <label for="new-task-name">Название задачи</label>
+                  <input type="text" id="new-task-name" placeholder="Например: Архив проекта 2026" required />
+                </div>
+
+                <div class="form-grid" style="margin-bottom:14px;">
+                  <div class="form-group">
+                    <label for="new-task-mode">Режим работы</label>
+                    <select id="new-task-mode">
+                      <option value="ONE_SHOT_MAX">Вариант 1: Максимальное сжатие (One-Shot)</option>
+                      <option value="LIVE_CONTINUOUS">Вариант 2: Живое сжатие (Cold-First)</option>
+                    </select>
+                  </div>
+                  <div class="form-group">
+                    <label for="new-task-solid">Размер Solid-фрейма</label>
+                    <select id="new-task-solid">
+                      <option value="16" selected>16 МБ (баланс)</option>
+                      <option value="32">32 МБ (плотный)</option>
+                      <option value="64">64 МБ (максимальный)</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div class="form-group">
+                  <label for="new-task-src">Исходная папка или файл</label>
+                  <input type="text" id="new-task-src" required />
+                </div>
+
+                <div class="form-group">
+                  <label for="new-task-out">Выходной файл архива (.rsvx)</label>
+                  <input type="text" id="new-task-out" required />
+                </div>
+
+                <div class="form-grid" style="margin-bottom:16px;">
+                  <div class="form-group">
+                    <label for="new-task-pass">Пароль (Argon2id + AEAD)</label>
+                    <input type="password" id="new-task-pass" placeholder="Необязательно — пусто без шифрования" />
+                  </div>
+                  <div class="form-group">
+                    <label for="new-task-cipher">Алгоритм шифрования</label>
+                    <select id="new-task-cipher">
+                      <option value="XCHACHA20_POLY1305">XChaCha20-Poly1305 (256-бит)</option>
+                      <option value="AES256_GCM">AES-256-GCM (AES-NI)</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div class="btn-row" style="justify-content:space-between;">
+                  <button class="btn btn-primary" type="submit" id="btn-create-task">Создать задачу</button>
+                  <div class="btn-row">
+                    <button class="btn btn-ghost btn-sm" type="button" id="btn-preset-corpus">Шаблон: Демо-корпус</button>
+                    <button class="btn btn-ghost btn-sm" type="button" id="btn-preset-live">Шаблон: 20 папок</button>
+                  </div>
+                </div>
+              </form>
             </div>
-            <div class="form-group">
-              <label>Размер Solid-блока (МБ)</label>
-              <select id="new-task-solid">
-                <option value="16" selected>16 МБ (Оптимальный баланс)</option>
-                <option value="32">32 МБ (Высокая плотность)</option>
-                <option value="64">64 МБ (Ультра Solid)</option>
-              </select>
+
+            <div class="panel">
+              <div class="panel-head">
+                <div>
+                  <div class="panel-title">Сводка хранилища и конвейера</div>
+                  <div class="panel-sub">Сквозной побитовый контроль целостности всех архивов .rsvx</div>
+                </div>
+              </div>
+
+              <div class="kpi-strip">
+                <div class="kpi-cell">
+                  <div class="kpi-label">Задач всего</div>
+                  <div class="kpi-val accent" id="summary-tasks-count">0</div>
+                </div>
+                <div class="kpi-cell">
+                  <div class="kpi-label">Сформировано архивов</div>
+                  <div class="kpi-val" id="summary-archives-count">0</div>
+                </div>
+                <div class="kpi-cell">
+                  <div class="kpi-label">Исходный объем</div>
+                  <div class="kpi-val" id="summary-raw-bytes">0 Б</div>
+                </div>
+                <div class="kpi-cell">
+                  <div class="kpi-label">В архивах .rsvx</div>
+                  <div class="kpi-val ok" id="summary-comp-bytes">0 Б</div>
+                </div>
+              </div>
+
+              <div class="notice-box" style="margin-bottom:14px;">
+                <strong>Быстрый старт:</strong> в базе преднастроены демонстрационные задания. Вы можете запустить пересжатие в реальном времени, открыть историю прогонов любой задачи, инспектировать очередь из 20 папок или распаковать отдельные файлы из вложенных архивов.
+              </div>
+
+              <div class="form-group" style="margin-bottom:0;">
+                <label>Рабочие каталоги сервера</label>
+                <div id="workspace-paths-box" class="notice-box mono" style="font-size:12px; line-height:1.6;">Загрузка путей…</div>
+              </div>
             </div>
           </div>
-          <div class="form-group">
-            <label>Исходная папка или файл (Source Path)</label>
-            <input type="text" id="new-task-src" />
+
+          <div class="panel">
+            <div class="panel-head">
+              <div>
+                <div class="panel-title">Каталог задач</div>
+                <div class="panel-sub">Запуск, пауза, просмотр истории прогонов, переименование и переход к распаковке</div>
+              </div>
+              <div class="seg-group" role="group" aria-label="Фильтр режима задач">
+                <button class="seg-btn active" type="button" data-task-filter="ALL">Все</button>
+                <button class="seg-btn" type="button" data-task-filter="ONE_SHOT_MAX">One-Shot</button>
+                <button class="seg-btn" type="button" data-task-filter="LIVE_CONTINUOUS">Cold-First</button>
+              </div>
+            </div>
+            <div id="tasks-list-container" class="task-list"></div>
           </div>
-          <div class="form-group">
-            <label>Путь к выходному архиву (.rsvx)</label>
-            <input type="text" id="new-task-out" />
+        </section>
+
+        <!-- ВКЛАДКА 2: COLD-FIRST & GOVERNOR -->
+        <section id="tab-live" class="tab-panel" aria-label="Живое сжатие Cold-First">
+          <div class="section-intro">
+            <div>
+              <h1 class="section-title">Живое сжатие и очередь «Cold-First»</h1>
+              <p class="section-desc">Фоновая упаковка разрешается только при загрузке ЦП &lt; 50% (защитный порог 45%) и простое пользователя &ge; 15 минут.</p>
+            </div>
+            <div class="btn-row">
+              <label for="live-task-select" style="font-size:12.5px; color:var(--text-secondary);">Активная задача:</label>
+              <select id="live-task-select" style="width:auto; min-width:240px;"></select>
+            </div>
           </div>
+
           <div class="grid-2">
-            <div class="form-group">
-              <label>Пароль архива (необязательно, Argon2id + AEAD)</label>
-              <input type="password" id="new-task-pass" placeholder="Оставьте пустым для работы без шифрования" />
-            </div>
-            <div class="form-group">
-              <label>Шифр AEAD (при наличии пароля)</label>
-              <select id="new-task-cipher">
-                <option value="XCHACHA20_POLY1305">XChaCha20-Poly1305 (256-бит)</option>
-                <option value="AES256_GCM">AES-256-GCM (Аппаратный AES-NI)</option>
-              </select>
-            </div>
-          </div>
-          <div style="display:flex; gap:10px; margin-top:8px;">
-            <button class="btn btn-primary" onclick="createTask()">+ Создать задачу</button>
-            <button class="btn" onclick="fillPresetCorpus()">Подставить демо-корпус (Вариант 1)</button>
-            <button class="btn" onclick="fillPresetLive20()">Подставить 20 папок (Вариант 2)</button>
-          </div>
-        </div>
+            <div class="panel">
+              <div class="panel-head">
+                <div>
+                  <div class="panel-title">Регулятор ресурсов (Resource &amp; Idle Governor)</div>
+                  <div class="panel-sub">Немедленное вытеснение при активности пользователя или всплеске нагрузки ЦП</div>
+                </div>
+                <span id="live-gov-state" class="code-tag">--</span>
+              </div>
 
-        <!-- Сводка эффективности и быстрые метрики -->
-        <div class="card">
-          <div class="card-header">
+              <div class="meter-block">
+                <div class="meter-head">
+                  <span>Загрузка ЦП (порог вытеснения 45% / лимит 50%)</span>
+                  <strong class="mono" id="live-gov-cpu">--%</strong>
+                </div>
+                <div class="meter-track">
+                  <div id="live-cpu-bar" class="meter-fill" style="width:0%"></div>
+                  <div class="meter-marker" style="left:45%" title="Защитный порог 45%"></div>
+                  <div class="meter-marker" style="left:50%" title="Жесткий лимит 50%"></div>
+                </div>
+              </div>
+
+              <div class="meter-block">
+                <div class="meter-head">
+                  <span>Неактивность пользователя (требуется &ge; 15 мин / 900 с)</span>
+                  <strong class="mono" id="live-gov-idle">-- мин</strong>
+                </div>
+                <div class="meter-track">
+                  <div id="live-idle-bar" class="meter-fill" style="width:0%"></div>
+                  <div class="meter-marker" style="left:75%" title="Порог 15 мин (на шкале 0..20 мин)"></div>
+                </div>
+              </div>
+
+              <div id="live-gov-reason" class="notice-box" style="margin-bottom:14px;">Ожидание телеметрии…</div>
+
+              <div class="btn-row">
+                <button class="btn btn-success btn-sm" type="button" data-sim-gov="eligible">Разрешить (ЦП 18.5%, 16 мин)</button>
+                <button class="btn btn-warn btn-sm" type="button" data-sim-gov="user_active">Симулировать ввод мыши</button>
+                <button class="btn btn-danger btn-sm" type="button" data-sim-gov="high_cpu">Нагрузка ЦП 68%</button>
+                <button class="btn btn-sm" type="button" data-sim-gov="clear">Сбросить симуляцию</button>
+              </div>
+            </div>
+
+            <div class="panel">
+              <div class="panel-head">
+                <div>
+                  <div class="panel-title">Динамическая адаптация очереди (FS Mutations)</div>
+                  <div class="panel-sub">Изменение файла в «холодной» папке обновляет T_own и переносит её в конец очереди</div>
+                </div>
+              </div>
+
+              <div class="form-grid" style="margin-bottom:14px;">
+                <div class="form-group">
+                  <label for="live-mutate-dir">Целевая директория</label>
+                  <select id="live-mutate-dir"></select>
+                </div>
+                <div class="form-group">
+                  <label for="live-mutate-type">Событие ФС</label>
+                  <select id="live-mutate-type">
+                    <option value="modified">Модификация файла (MODIFY)</option>
+                    <option value="created">Создание файла (CREATE)</option>
+                    <option value="deleted">Удаление файла (DELETE / Tombstone)</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="btn-row" style="margin-bottom:14px;">
+                <button class="btn btn-primary" type="button" id="btn-step-coldest">Сжать самую холодную папку</button>
+                <button class="btn btn-warn" type="button" id="btn-trigger-mutation">Выполнить событие ФС</button>
+              </div>
+
+              <div id="live-shift-log" class="notice-box">
+                Событий изменения файлов пока не вызывалось.
+              </div>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-head">
+              <div>
+                <div class="panel-title">Очередь обхода папок (ColdFirstPriorityQueue)</div>
+                <div class="panel-sub" id="live-queue-counters">Загрузка структуры папок…</div>
+              </div>
+              <div class="btn-row">
+                <input type="search" id="cold-queue-search" placeholder="Фильтр по пути папки…" style="width:220px;" aria-label="Фильтр по пути папки" />
+                <div class="seg-group" role="group" aria-label="Фильтр статуса папок">
+                  <button class="seg-btn active" type="button" data-queue-filter="ALL">Все</button>
+                  <button class="seg-btn" type="button" data-queue-filter="DIRTY">Ожидают</button>
+                  <button class="seg-btn" type="button" data-queue-filter="CLEAN">Сжатые</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Ранг</th>
+                    <th>Директория</th>
+                    <th class="num-col">Глубина</th>
+                    <th>Возраст T_own</th>
+                    <th class="num-col">Несжатых</th>
+                    <th class="num-col">Объем</th>
+                    <th class="num-col">Сжато</th>
+                    <th>Статус</th>
+                    <th>Действие</th>
+                  </tr>
+                </thead>
+                <tbody id="cold-queue-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- ВКЛАДКА 3: ПРОВОДНИК И РАСПАКОВКА .RSVX -->
+        <section id="tab-restore" class="tab-panel" aria-label="Проводник и распаковка .rsvx">
+          <div class="section-intro">
             <div>
-              <div class="card-title">Сводка конвейера RESERV (.rsvx v1.0)</div>
-              <div class="card-sub">Все преобразования строго без потерь (100% побитовая идентичность BLAKE3 при распаковке)</div>
-            </div>
-            <button class="btn btn-sm" onclick="refreshAll()">Обновить данные</button>
-          </div>
-          <div class="grid-2" style="margin-bottom:14px;">
-            <div class="stat-box">
-              <div class="stat-label">Активных задач в базе</div>
-              <div class="stat-val" id="summary-tasks-count">0</div>
-            </div>
-            <div class="stat-box">
-              <div class="stat-label">Эталонных цепочек сжатия</div>
-              <div class="stat-val">12 (CHAIN_01..12)</div>
-            </div>
-            <div class="stat-box">
-              <div class="stat-label">Контроль целостности</div>
-              <div class="stat-val" style="font-size:15px; color:#34d399;">CRC64-NVME + BLAKE3 Merkle</div>
-            </div>
-            <div class="stat-box">
-              <div class="stat-label">Вложенные архивы (Reflate)</div>
-              <div class="stat-val" style="font-size:15px; color:#c084fc;">ZIP / DOCX / TAR.GZ / PDF (Глубина 8)</div>
+              <h1 class="section-title">Проводник и побитовая распаковка .rsvx</h1>
+              <p class="section-desc">Инспекция заголовков, проверка дерева Меркла BLAKE3 и выборочное восстановление файлов (включая вложенные Reflate-архивы).</p>
             </div>
           </div>
-          <div style="font-size:12px; color:var(--text-secondary); background:var(--bg-input); padding:12px; border-radius:8px; border:1px solid var(--border);">
-            <strong>Как проверить оба варианта прямо сейчас:</strong><br/>
-            • В списке задач ниже уже созданы две преднастроенные задачи: <strong>Задача 1</strong> (Максимальное сжатие разнородного корпуса с вложенными `.zip` и `.tar.gz`) и <strong>Задача 2</strong> (Живое сжатие иерархии из 20 папок с подпапками).<br/>
-            • Вы можете переименовать любую задачу, запустить пересжатие, перейти во вкладку <strong>«2. Живое сжатие и очередь Cold-First»</strong> для проверки приоритетов папок или во вкладку <strong>«3. Распаковка .rsvx»</strong> для восстановления любых файлов в выбранную папку.
-          </div>
-        </div>
-      </div>
 
-      <!-- Список задач -->
-      <div class="card">
-        <div class="card-header">
-          <div>
-            <div class="card-title">Список задач резервного копирования</div>
-            <div class="card-sub">Управление задачами: запуск, пауза, переименование, переход к распаковке и удаление</div>
-          </div>
-        </div>
-        <div id="tasks-list-container"></div>
-      </div>
-    </div>
-
-    <!-- ================================================================== -->
-    <!-- ВКЛАДКА 2: ЖИВОЕ СЖАТИЕ И ОЧЕРЕДЬ COLD-FIRST                        -->
-    <!-- ================================================================== -->
-    <div id="tab-live" class="tab-panel">
-      <div class="grid-2">
-        <!-- Управление Governor (ЦП < 50% и Простой >= 15 мин) -->
-        <div class="card">
-          <div class="card-header">
-            <div>
-              <div class="card-title">Регулятор ресурсов и простоя (Resource &amp; Idle Governor)</div>
-              <div class="card-sub">Строгое условие: Живое сжатие работает ТОЛЬКО при ЦП &lt; 50% И неактивности &ge; 15 минут (900 с)</div>
-            </div>
-          </div>
-          <div class="grid-3" style="margin-bottom:14px;">
-            <div class="stat-box">
-              <div class="stat-label">Состояние автомата</div>
-              <div class="stat-val" id="live-gov-state" style="font-size:15px;">--</div>
-            </div>
-            <div class="stat-box">
-              <div class="stat-label">Текущая загрузка ЦП</div>
-              <div class="stat-val" id="live-gov-cpu">--%</div>
-            </div>
-            <div class="stat-box">
-              <div class="stat-label">Неактивность пользователя</div>
-              <div class="stat-val" id="live-gov-idle">-- мин</div>
-            </div>
-          </div>
-          <div id="live-gov-reason" style="margin-bottom:12px; font-size:13px; padding:10px; border-radius:8px; background:var(--bg-input); border:1px solid var(--border);"></div>
-          <div style="display:flex; gap:8px; flex-wrap:wrap;">
-            <button class="btn btn-success btn-sm" onclick="simulateGovernor('eligible')">
-              Режим: Простой 16 мин &amp; ЦП 18% (Разрешить сжатие)
-            </button>
-            <button class="btn btn-warn btn-sm" onclick="simulateGovernor('user_active')">
-              Симулировать движение мыши / ввод (Пауза &lt; 50 мс)
-            </button>
-            <button class="btn btn-danger btn-sm" onclick="simulateGovernor('high_cpu')">
-              Симулировать нагрузку ЦП 68% &ge; 50% (Пауза)
-            </button>
-          </div>
-        </div>
-
-        <!-- Симуляция изменений файлов на лету в 20 папках -->
-        <div class="card">
-          <div class="card-header">
-            <div>
-              <div class="card-title">Динамическая адаптация очереди папок (Live FS Mutations)</div>
-              <div class="card-sub">Проверьте, как изменение/добавление файла в «холодной» папке мгновенно переносит ее в «теплый» конец очереди</div>
-            </div>
-          </div>
           <div class="grid-2">
-            <div class="form-group">
-              <label>Выберите папку из иерархии (20 папок и 60 подпапок)</label>
-              <select id="live-mutate-dir"></select>
-            </div>
-            <div class="form-group">
-              <label>Тип события файловой системы</label>
-              <select id="live-mutate-type">
-                <option value="modified">Модификация файла (MODIFY -> папка становится теплой)</option>
-                <option value="created">Добавление нового файла (CREATE -> папка становится теплой)</option>
-                <option value="deleted">Удаление файла (DELETE -> запись Tombstone)</option>
-              </select>
-            </div>
-          </div>
-          <div style="display:flex; gap:10px; flex-wrap:wrap; margin-top:6px;">
-            <button class="btn btn-primary" onclick="stepColdestFolder(false)">
-              Сжать следующую самую «холодную» папку (с проверкой Governor)
-            </button>
-            <button class="btn btn-warn" onclick="triggerFsMutation()">
-              Выполнить изменение в выбранной папке
-            </button>
-          </div>
-          <div id="live-shift-log" style="margin-top:12px; font-size:12px; color:var(--text-secondary);"></div>
-        </div>
-      </div>
+            <div class="panel">
+              <div class="panel-head">
+                <div>
+                  <div class="panel-title">Открытие и проверка архива</div>
+                  <div class="panel-sub">Чтение Superblock (128 Б), индекса каталога и верификация CRC64 / BLAKE3</div>
+                </div>
+              </div>
 
-      <!-- Таблица очереди Cold-First -->
-      <div class="card">
-        <div class="card-header">
-          <div>
-            <div class="card-title">Очередь обхода папок «От холодных к теплым» (ColdFirstPriorityQueue)</div>
-            <div class="card-sub">Сортировка по ключу Key(d) = (T_own(d), -depth(d), -dirty_bytes(d), dir_id): сначала папки с самыми старыми изменениями (180 дней назад &rarr; к свежим)</div>
-          </div>
-          <div id="live-queue-counters" class="mono"></div>
-        </div>
-        <div class="scroll-box">
-          <table>
-            <thead>
-              <tr>
-                <th>Приоритет (Cold Rank)</th>
-                <th>Путь папки / подпапки</th>
-                <th>Глубина</th>
-                <th>Давность изменений (Возраст)</th>
-                <th>Несжатых файлов</th>
-                <th>Объем (байт)</th>
-                <th>Сжато файлов</th>
-                <th>Статус узла</th>
-                <th>Действие</th>
-              </tr>
-            </thead>
-            <tbody id="cold-queue-tbody"></tbody>
-          </table>
-        </div>
-      </div>
-    </div>
+              <div class="form-group">
+                <label for="inspect-archive-path">Путь к контейнеру .rsvx</label>
+                <input type="text" id="inspect-archive-path" />
+              </div>
+              <div class="form-group">
+                <label for="inspect-archive-pass">Пароль архива (если зашифрован)</label>
+                <input type="password" id="inspect-archive-pass" placeholder="Оставьте пустым, если архив без пароля" />
+              </div>
 
-    <!-- ================================================================== -->
-    <!-- ВКЛАДКА 3: РАСПАКОВКА И ПРОВОДНИК АРХИВОВ .RSVX                     -->
-    <!-- ================================================================== -->
-    <div id="tab-restore" class="tab-panel">
-      <div class="grid-2">
-        <div class="card">
-          <div class="card-header">
+              <div class="btn-row" style="margin-bottom:14px;">
+                <button class="btn btn-primary" type="button" id="btn-inspect-archive">Открыть каталог</button>
+                <button class="btn btn-success" type="button" id="btn-verify-archive">Проверить целостность</button>
+              </div>
+
+              <div id="archive-meta-box"></div>
+            </div>
+
+            <div class="panel">
+              <div class="panel-head">
+                <div>
+                  <div class="panel-title">Восстановление данных</div>
+                  <div class="panel-sub">Полная распаковка или выборочное извлечение отмеченных элементов</div>
+                </div>
+              </div>
+
+              <div class="form-group">
+                <label for="restore-dest-path">Целевая папка для восстановления</label>
+                <input type="text" id="restore-dest-path" />
+              </div>
+
+              <div class="form-group">
+                <label class="check-label">
+                  <input type="checkbox" id="restore-include-virtual" />
+                  <span>При полной распаковке извлекать также внутренние виртуальные файлы Reflate</span>
+                </label>
+              </div>
+
+              <div class="btn-row" style="margin-bottom:14px;">
+                <button class="btn btn-success" type="button" id="btn-restore-full">Распаковать весь архив</button>
+                <button class="btn btn-primary" type="button" id="btn-restore-selective">Распаковать выбранные</button>
+              </div>
+
+              <div id="restore-result-box"></div>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-head">
+              <div>
+                <div class="panel-title">Содержимое архива .rsvx</div>
+                <div class="panel-sub" id="archive-files-summary">Выберите архив и нажмите «Открыть каталог»</div>
+              </div>
+              <div class="btn-row">
+                <input type="search" id="archive-file-search" placeholder="Поиск по пути файла…" style="width:220px;" aria-label="Поиск файла в архиве" />
+                <button class="btn btn-sm" type="button" id="btn-arch-select-all">Выбрать видимые</button>
+                <button class="btn btn-sm" type="button" id="btn-arch-clear-all">Снять выделение</button>
+              </div>
+            </div>
+
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th style="width:42px;">Выбор</th>
+                    <th>Относительный путь</th>
+                    <th>Тип</th>
+                    <th class="num-col">Размер</th>
+                    <th>Цепочка</th>
+                    <th>BLAKE3 (256-бит)</th>
+                  </tr>
+                </thead>
+                <tbody id="archive-files-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- ВКЛАДКА 4: ML-АНАЛИЗАТОР -->
+        <section id="tab-analyzer" class="tab-panel" aria-label="ML-Анализатор 24 признаков">
+          <div class="section-intro">
             <div>
-              <div class="card-title">Открыть и проверить архив .rsvx</div>
-              <div class="card-sub">Инспекция заголовков SuperblockHeader (128 Б), корня Меркла BLAKE3 и дерева файлов (включая вложенные архивы)</div>
+              <h1 class="section-title">ML-Анализатор (24 признака и 12 цепочек)</h1>
+              <p class="section-desc">Быстрое извлечение энтропийного профиля, автокорреляции, SimHash64 и маршрутизация по цепочкам CHAIN_01..12.</p>
             </div>
           </div>
-          <div class="form-group">
-            <label>Путь к файлу архива (.rsvx)</label>
-            <input type="text" id="inspect-archive-path" />
-          </div>
-          <div class="form-group">
-            <label>Пароль архива (если архив зашифрован)</label>
-            <input type="password" id="inspect-archive-pass" placeholder="Оставьте пустым для незашифрованного архива" />
-          </div>
-          <div style="display:flex; gap:10px; flex-wrap:wrap;">
-            <button class="btn btn-primary" onclick="inspectArchive()">Открыть каталог архива</button>
-            <button class="btn btn-success" onclick="verifyArchiveIntegrity()">Проверить целостность (CRC64 + BLAKE3 Merkle)</button>
-          </div>
-          <div id="archive-meta-box" style="margin-top:14px;"></div>
-        </div>
 
-        <div class="card">
-          <div class="card-header">
-            <div>
-              <div class="card-title">Побитовое восстановление (Full / Selective Restore)</div>
-              <div class="card-sub">Восстанавливает весь архив или отмеченные галочками файлы (в том числе изнутри деконструированных .zip/.tar.gz!) в указанную папку</div>
+          <div class="panel">
+            <form id="analyzer-form" class="input-with-action" style="flex-wrap:wrap;">
+              <div style="flex:1; min-width:260px;">
+                <label for="analyze-target-path" style="display:block; font-size:12.5px; font-weight:550; color:var(--text-secondary); margin-bottom:6px;">Путь к папке или файлу для анализа</label>
+                <input type="text" id="analyze-target-path" />
+              </div>
+              <button class="btn btn-primary" type="submit" id="btn-run-analyzer" style="align-self:flex-end;">Запустить анализ и кластеризацию</button>
+            </form>
+          </div>
+
+          <div class="panel">
+            <div class="panel-head">
+              <div>
+                <div class="panel-title">Результаты маршрутизации и Solid-кластеризации</div>
+                <div class="panel-sub" id="analyzer-summary">Нажмите на любую строку таблицы, чтобы раскрыть все 24 числовых признака файла</div>
+              </div>
+            </div>
+
+            <div id="analyzer-chain-dist" class="dist-grid" hidden></div>
+
+            <div class="table-wrap" id="analyzer-table-wrap">
+              <table style="font-size:12.5px;">
+                <thead>
+                  <tr>
+                    <th>Файл</th>
+                    <th class="num-col">Размер</th>
+                    <th>Семейство</th>
+                    <th>Цепочка</th>
+                    <th>Источник</th>
+                    <th class="num-col">H0 / H1 / ΔH01</th>
+                    <th class="num-col">LZ4</th>
+                    <th>SimHash64</th>
+                  </tr>
+                </thead>
+                <tbody id="analyzer-tbody"></tbody>
+              </table>
+            </div>
+
+            <div id="analyzer-feature-drawer" class="feature-drawer" hidden>
+              <div class="panel-head" style="margin-bottom:8px;">
+                <div>
+                  <div class="panel-title" id="drawer-file-title">Признаки файла</div>
+                  <div class="panel-sub" id="drawer-file-sub"></div>
+                </div>
+                <button class="btn btn-sm" type="button" id="btn-close-drawer">Закрыть</button>
+              </div>
+              <div id="drawer-feature-grid" class="feature-grid"></div>
             </div>
           </div>
-          <div class="form-group">
-            <label>Целевая папка для распаковки (Destination Folder)</label>
-            <input type="text" id="restore-dest-path" />
-          </div>
-          <div style="display:flex; gap:10px; flex-wrap:wrap; margin-top:12px;">
-            <button class="btn btn-success" onclick="runRestore(false)">
-              Распаковать ВЕСЬ архив целиком в указанную папку
-            </button>
-            <button class="btn btn-primary" onclick="runRestore(true)">
-              Распаковать ТОЛЬКО выбранные галочками файлы
-            </button>
-          </div>
-          <div id="restore-result-box" style="margin-top:14px;"></div>
-        </div>
-      </div>
-
-      <div class="card">
-        <div class="card-header">
-          <div>
-            <div class="card-title">Дерево файлов внутри архива .rsvx</div>
-            <div class="card-sub">Отметьте любые файлы или вложенные элементы для выборочного восстановления в исходное состояние</div>
-          </div>
-          <div style="display:flex; gap:8px;">
-            <button class="btn btn-sm" onclick="toggleSelectAllArchiveFiles(true)">Выбрать все</button>
-            <button class="btn btn-sm" onclick="toggleSelectAllArchiveFiles(false)">Снять выделение</button>
-          </div>
-        </div>
-        <div class="scroll-box">
-          <table>
-            <thead>
-              <tr>
-                <th style="width:40px;">Выбор</th>
-                <th>Относительный путь в архиве</th>
-                <th>Тип записи</th>
-                <th>Исходный размер</th>
-                <th>Цепочка сжатия</th>
-                <th>Контрольная сумма BLAKE3 (256 бит)</th>
-              </tr>
-            </thead>
-            <tbody id="archive-files-tbody"></tbody>
-          </table>
-        </div>
-      </div>
-    </div>
-
-    <!-- ================================================================== -->
-    <!-- ВКЛАДКА 4: ML-АНАЛИЗАТОР (24 ПРИЗНАКА И 12 ЦЕПОЧЕК)                -->
-    <!-- ================================================================== -->
-    <div id="tab-analyzer" class="tab-panel">
-      <div class="card">
-        <div class="card-header">
-          <div>
-            <div class="card-title">Диагностика 24-признакового анализатора и GBDT-маршрутизатора цепочек</div>
-            <div class="card-sub">Проанализируйте любую папку или файл, чтобы увидеть вектор признаков (H0, H1, ΔH01, SimHash64, плотность x86/ARM) и назначенную цепочку CHAIN_01..12</div>
-          </div>
-        </div>
-        <div style="display:flex; gap:12px; align-items:flex-end; flex-wrap:wrap;">
-          <div class="form-group" style="flex:1; margin-bottom:0;">
-            <label>Путь к папке или файлу для анализа</label>
-            <input type="text" id="analyze-target-path" />
-          </div>
-          <button class="btn btn-primary" onclick="runAnalyzerPreview()">Запустить ML-анализ и кластеризацию</button>
-        </div>
-      </div>
-
-      <div class="card">
-        <div class="card-header">
-          <div class="card-title">Результаты маршрутизации по файлам и Solid-кластерам</div>
-        </div>
-        <div class="scroll-box">
-          <table>
-            <thead>
-              <tr>
-                <th>Файл</th>
-                <th>Размер</th>
-                <th>Семейство (Magic)</th>
-                <th>Выбранная цепочка</th>
-                <th>Источник решения</th>
-                <th>H0 / H1 / ΔH01 (бит/байт)</th>
-                <th>LZ4 Probe</th>
-                <th>SimHash64</th>
-              </tr>
-            </thead>
-            <tbody id="analyzer-tbody"></tbody>
-          </table>
-        </div>
-      </div>
+        </section>
+      </main>
     </div>
   </div>
 
-  <div id="toast" class="toast"></div>
+  <!-- Модальное окно переименования -->
+  <dialog id="modal-rename" class="app-modal" aria-labelledby="modal-rename-title">
+    <form id="form-rename" method="dialog">
+      <div class="modal-head">
+        <div class="modal-title" id="modal-rename-title">Переименовать задачу</div>
+        <button class="btn btn-ghost btn-sm" type="button" data-close-modal="modal-rename" aria-label="Закрыть">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="form-group" style="margin-bottom:0;">
+          <label for="rename-input">Новое название задачи</label>
+          <input type="text" id="rename-input" required />
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn" type="button" data-close-modal="modal-rename">Отмена</button>
+        <button class="btn btn-primary" type="submit">Сохранить</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Модальное окно удаления -->
+  <dialog id="modal-delete" class="app-modal" aria-labelledby="modal-delete-title">
+    <form id="form-delete" method="dialog">
+      <div class="modal-head">
+        <div class="modal-title" id="modal-delete-title">Удалить задачу</div>
+        <button class="btn btn-ghost btn-sm" type="button" data-close-modal="modal-delete" aria-label="Закрыть">✕</button>
+      </div>
+      <div class="modal-body">
+        <p id="delete-desc" style="margin-bottom:14px; color:var(--text-secondary);"></p>
+        <label class="check-label">
+          <input type="checkbox" id="delete-archive-cb" />
+          <span>Удалить также сформированный файл архива .rsvx с диска</span>
+        </label>
+      </div>
+      <div class="modal-foot">
+        <button class="btn" type="button" data-close-modal="modal-delete">Отмена</button>
+        <button class="btn btn-danger" type="submit">Удалить задачу</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Модальное окно истории запусков -->
+  <dialog id="modal-runs" class="app-modal wide" aria-labelledby="modal-runs-title">
+    <div class="modal-head">
+      <div class="modal-title" id="modal-runs-title">История запусков задачи</div>
+      <button class="btn btn-ghost btn-sm" type="button" data-close-modal="modal-runs" aria-label="Закрыть">✕</button>
+    </div>
+    <div class="modal-body">
+      <div id="runs-modal-body"></div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn" type="button" data-close-modal="modal-runs">Закрыть</button>
+    </div>
+  </dialog>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
   <script>
-    let systemOverview = null;
-    let currentTasks = [];
-    let activeLiveTaskId = null;
-    let latestTaskProgress = {};
+    const state = {
+      systemOverview: null,
+      tasks: [],
+      taskFilter: 'ALL',
+      activeLiveTaskId: null,
+      coldQueueData: null,
+      queueFilter: 'ALL',
+      queueSearch: '',
+      inspectedArchive: null,
+      archiveSearch: '',
+      analyzedData: null,
+      selectedAnalyzedIdx: null,
+      latestTaskProgress: {},
+      renameTaskId: null,
+      deleteTaskId: null,
+      wsTimer: null,
+      ws: null,
+    };
+
+    const TAB_TITLES = {
+      'tab-tasks': 'RESERV / Диспетчер задач',
+      'tab-live': 'RESERV / Очередь Cold-First',
+      'tab-restore': 'RESERV / Проводник .rsvx',
+      'tab-analyzer': 'RESERV / ML-Анализатор (24D)',
+    };
+
+    const FEATURE_LABELS = {
+      f01_magic_class_id: 'f01 класс сигнатуры (Magic)',
+      f02_container_sub_type: 'f02 подтип контейнера',
+      f03_log10_file_size: 'f03 log10(размер байт)',
+      f04_null_byte_ratio: 'f04 доля нулевых байт 0x00',
+      f05_ascii_printable_ratio: 'f05 печатный ASCII',
+      f06_h0_entropy: 'f06 энтропия Шеннона H0',
+      f07_h1_markov_entropy: 'f07 энтропия Маркова H1',
+      f08_delta_h01_gain: 'f08 прирост ΔH01 (H0−H1)',
+      f09_chi2_uniformity: 'f09 χ²-равномерность байт',
+      f10_byte_cardinality_norm: 'f10 алфавит байт (norm)',
+      f11_utf8_multibyte_density: 'f11 плотность UTF-8',
+      f12_autocorr_lag1: 'f12 автокорреляция lag 1',
+      f13_autocorr_lag2: 'f13 автокорреляция lag 2',
+      f14_autocorr_lag4: 'f14 автокорреляция lag 4',
+      f15_autocorr_lag8: 'f15 автокорреляция lag 8',
+      f16_delta1_entropy: 'f16 энтропия diff-потока',
+      f17_rle_run_factor: 'f17 фактор повторов RLE',
+      f18_x86_e8e9_call_density: 'f18 плотность x86 CALL/JMP',
+      f19_delimiter_regularity_score: 'f19 регулярность разделителей',
+      f20_json_xml_token_density: 'f20 плотность JSON/XML',
+      f21_lz4_probe_ratio: 'f21 проба LZ4 (ratio)',
+      f22_zstd1_probe_ratio: 'f22 проба Zstd-1 (ratio)',
+      f23_probe_delta_gain: 'f23 ΔLZ4−Zstd1 прирост',
+      f24_probe_speed_mb_s: 'f24 скорость пробы (МБ/с)',
+    };
 
     function escapeHtml(str) {
       return String(str ?? '')
@@ -857,110 +1706,185 @@
         .replace(/'/g, '&#39;');
     }
 
-    function showToast(msg) {
+    function showToast(msg, kind = 'info') {
       const el = document.getElementById('toast');
       el.textContent = msg;
+      el.className = 'toast' + (kind === 'ok' ? ' ok' : kind === 'err' ? ' err' : '');
       el.style.display = 'block';
       clearTimeout(window._toastTimer);
-      window._toastTimer = setTimeout(() => { el.style.display = 'none'; }, 4500);
+      window._toastTimer = setTimeout(() => { el.style.display = 'none'; }, 4200);
     }
 
     function formatBytes(bytes) {
-      if (bytes === 0) return '0 Б';
+      const n = Number(bytes || 0);
+      if (n <= 0) return '0 Б';
       const k = 1024;
-      const sizes = ['Б', 'КБ', 'МБ', 'ГБ'];
-      const i = Math.floor(Math.log(Math.max(1, bytes)) / Math.log(k));
-      return (bytes / Math.pow(k, i)).toFixed(i === 0 ? 0 : 2) + ' ' + sizes[i];
+      const units = ['Б', 'КБ', 'МБ', 'ГБ', 'ТБ'];
+      const i = Math.min(units.length - 1, Math.floor(Math.log(Math.max(1, n)) / Math.log(k)));
+      return `${(n / Math.pow(k, i)).toFixed(i === 0 ? 0 : 2)} ${units[i]}`;
     }
 
-    function switchTab(tabId, btnEl) {
-      document.querySelectorAll('.tab-panel').forEach(p => p.classList.remove('active'));
-      document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
-      document.getElementById(tabId).classList.add('active');
-      if (btnEl) btnEl.classList.add('active');
-      if (tabId === 'tab-live' && activeLiveTaskId) {
-        loadColdQueue(activeLiveTaskId);
+    function formatTimestampMs(tsMs) {
+      if (!tsMs) return '—';
+      try {
+        return new Date(Number(tsMs)).toLocaleString('ru-RU');
+      } catch (_) {
+        return '—';
       }
     }
 
     async function apiCall(path, options = {}) {
       const res = await fetch(path, {
         headers: { 'Content-Type': 'application/json' },
-        ...options
+        ...options,
       });
-      const data = await res.json();
+      let data = {};
+      try {
+        data = await res.json();
+      } catch (_) {}
       if (!res.ok) {
-        throw new Error(data.detail || 'Ошибка запроса к серверу');
+        throw new Error(data.detail || `Ошибка сервера (${res.status})`);
       }
       return data;
     }
 
+    async function withButtonBusy(btn, fn) {
+      if (!btn) return fn();
+      const prevDisabled = btn.disabled;
+      btn.disabled = true;
+      try {
+        return await fn();
+      } finally {
+        btn.disabled = prevDisabled;
+      }
+    }
+
+    function switchTab(tabId) {
+      document.querySelectorAll('.tab-panel').forEach((p) => {
+        p.classList.toggle('active', p.id === tabId);
+      });
+      document.querySelectorAll('[data-tab]').forEach((btn) => {
+        const active = btn.dataset.tab === tabId;
+        btn.classList.toggle('active', active);
+        if (btn.getAttribute('role') === 'tab') {
+          btn.setAttribute('aria-selected', active ? 'true' : 'false');
+        }
+      });
+      document.getElementById('topbar-title').textContent = TAB_TITLES[tabId] || 'RESERV';
+      if (tabId === 'tab-live' && state.activeLiveTaskId) {
+        loadColdQueue(state.activeLiveTaskId);
+      }
+    }
+
     function renderGovernorHeader(gov) {
       if (!gov) return;
-      const stateEl = document.getElementById('hdr-gov-state');
-      const cpuEl = document.getElementById('hdr-cpu-pill');
-      const idleEl = document.getElementById('hdr-idle-pill');
+      const hdrState = document.getElementById('hdr-gov-state');
+      const hdrCpu = document.getElementById('hdr-cpu-val');
+      const hdrIdle = document.getElementById('hdr-idle-val');
 
-      stateEl.textContent = `Governor: ${gov.state}`;
-      stateEl.className = 'pill ' + (gov.can_compress ? 'ok' : 'warn');
-      cpuEl.textContent = `ЦП: ${gov.cpu_usage_pct.toFixed(1)}% (Лимит < 50%)`;
-      cpuEl.className = 'pill ' + (gov.cpu_usage_pct < 50 ? 'ok' : 'err');
-      idleEl.textContent = `Простой: ${(gov.user_idle_sec / 60).toFixed(1)} мин (Порог ≥ 15 мин)`;
-      idleEl.className = 'pill ' + (gov.user_idle_sec >= 900 ? 'ok' : 'warn');
+      hdrState.textContent = `${gov.state}${gov.simulated ? ' (сим.)' : ''}`;
+      hdrState.className = 'telemetry-val ' + (gov.can_compress ? 'ok' : 'warn');
+      hdrCpu.textContent = `${gov.cpu_usage_pct.toFixed(1)}%`;
+      hdrCpu.className = 'telemetry-val num ' + (gov.cpu_usage_pct < 45 ? 'ok' : gov.cpu_usage_pct < 50 ? 'warn' : 'err');
+      hdrIdle.textContent = `${(gov.user_idle_sec / 60).toFixed(1)} мин`;
+      hdrIdle.className = 'telemetry-val num ' + (gov.user_idle_sec >= 900 ? 'ok' : 'warn');
 
-      const lState = document.getElementById('live-gov-state');
-      if (lState) {
-        lState.textContent = gov.state;
-        lState.style.color = gov.can_compress ? '#34d399' : '#fbbf24';
+      const liveState = document.getElementById('live-gov-state');
+      if (liveState) {
+        liveState.textContent = `${gov.state}${gov.simulated ? ' · СИМУЛЯЦИЯ' : ''}`;
+        liveState.className = 'code-tag ' + (gov.can_compress ? 'clean' : 'warm');
         document.getElementById('live-gov-cpu').textContent = `${gov.cpu_usage_pct.toFixed(1)}%`;
         document.getElementById('live-gov-idle').textContent = `${(gov.user_idle_sec / 60).toFixed(1)} мин (${gov.user_idle_sec.toFixed(0)} с)`;
-        document.getElementById('live-gov-reason').textContent = gov.reason;
+
+        const cpuBar = document.getElementById('live-cpu-bar');
+        cpuBar.style.width = `${Math.min(100, Math.max(0, gov.cpu_usage_pct)).toFixed(1)}%`;
+        cpuBar.className = 'meter-fill ' + (gov.cpu_usage_pct >= 50 ? 'err' : gov.cpu_usage_pct >= 45 ? 'warn' : '');
+
+        const idlePct = Math.min(100, Math.max(0, (gov.user_idle_sec / 1200) * 100));
+        const idleBar = document.getElementById('live-idle-bar');
+        idleBar.style.width = `${idlePct.toFixed(1)}%`;
+        idleBar.className = 'meter-fill ' + (gov.user_idle_sec >= 900 ? '' : 'warn');
+
+        const reasonBox = document.getElementById('live-gov-reason');
+        reasonBox.textContent = gov.reason;
+        reasonBox.className = 'notice-box ' + (gov.can_compress ? 'ok' : '');
       }
     }
 
     function fillPresetCorpus() {
-      if (!systemOverview) return;
-      const wp = systemOverview.workspace_paths;
+      const wp = state.systemOverview?.workspace_paths || {};
       document.getElementById('new-task-name').value = 'Архив гетерогенного корпуса (One-Shot Max)';
       document.getElementById('new-task-mode').value = 'ONE_SHOT_MAX';
-      document.getElementById('new-task-src').value = wp.corpus_dir;
-      document.getElementById('new-task-out').value = wp.archives_dir + '/custom_corpus_backup.rsvx';
+      if (wp.corpus_dir) document.getElementById('new-task-src').value = wp.corpus_dir;
+      if (wp.archives_dir) document.getElementById('new-task-out').value = `${wp.archives_dir}/custom_corpus_backup.rsvx`;
     }
 
     function fillPresetLive20() {
-      if (!systemOverview) return;
-      const wp = systemOverview.workspace_paths;
+      const wp = state.systemOverview?.workspace_paths || {};
       document.getElementById('new-task-name').value = 'Живое сжатие 20 папок (Cold-First)';
       document.getElementById('new-task-mode').value = 'LIVE_CONTINUOUS';
-      document.getElementById('new-task-src').value = wp.live_root_dir;
-      document.getElementById('new-task-out').value = wp.archives_dir + '/custom_live_20.rsvx';
+      if (wp.live_root_dir) document.getElementById('new-task-src').value = wp.live_root_dir;
+      if (wp.archives_dir) document.getElementById('new-task-out').value = `${wp.archives_dir}/custom_live_20.rsvx`;
     }
 
     async function loadOverviewAndTasks() {
-      systemOverview = await apiCall('/api/v1/system/overview');
-      renderGovernorHeader(systemOverview.governor);
+      state.systemOverview = await apiCall('/api/v1/system/overview');
+      renderGovernorHeader(state.systemOverview.governor);
 
-      const wp = systemOverview.workspace_paths;
-      if (!document.getElementById('new-task-src').value) {
+      const wp = state.systemOverview.workspace_paths || {};
+      if (!document.getElementById('new-task-src').value && wp.corpus_dir) {
         fillPresetCorpus();
       }
-      if (!document.getElementById('restore-dest-path').value) {
+      if (!document.getElementById('restore-dest-path').value && wp.restored_dir) {
         document.getElementById('restore-dest-path').value = wp.restored_dir;
       }
-      if (!document.getElementById('analyze-target-path').value) {
+      if (!document.getElementById('analyze-target-path').value && wp.corpus_dir) {
         document.getElementById('analyze-target-path').value = wp.corpus_dir;
       }
 
-      const tData = await apiCall('/api/v1/tasks');
-      currentTasks = tData.tasks || [];
-      document.getElementById('summary-tasks-count').textContent = currentTasks.length;
-
-      const liveTask = currentTasks.find(t => t.task_mode === 'LIVE_CONTINUOUS') || currentTasks[0];
-      if (liveTask) {
-        activeLiveTaskId = liveTask.id;
+      const wpBox = document.getElementById('workspace-paths-box');
+      if (wp.corpus_dir || wp.live_root_dir || wp.archives_dir) {
+        wpBox.innerHTML = [
+          wp.corpus_dir ? `Корпус: ${escapeHtml(wp.corpus_dir)}` : '',
+          wp.live_root_dir ? `Дерево 20 папок: ${escapeHtml(wp.live_root_dir)}` : '',
+          wp.archives_dir ? `Каталог архивов: ${escapeHtml(wp.archives_dir)}` : '',
+          wp.restored_dir ? `Каталог распаковки: ${escapeHtml(wp.restored_dir)}` : '',
+        ].filter(Boolean).join('<br/>');
+      } else {
+        wpBox.textContent = 'Автогенерация демо-каталогов отключена (SKIP_BOOTSTRAP)';
       }
 
-      const oneShotTask = currentTasks.find(t => t.archive_exists) || currentTasks[0];
+      const tData = await apiCall('/api/v1/tasks');
+      state.tasks = tData.tasks || [];
+
+      const totalTasks = state.tasks.length;
+      const readyArchives = state.tasks.filter((t) => t.archive_exists).length;
+      let sumRaw = 0;
+      let sumComp = 0;
+      for (const t of state.tasks) {
+        if (t.last_stats) {
+          sumRaw += Number(t.last_stats.uncompressed_bytes || 0);
+          sumComp += Number(t.last_stats.compressed_bytes || 0);
+        }
+      }
+      document.getElementById('summary-tasks-count').textContent = String(totalTasks);
+      document.getElementById('sidebar-tasks-count').textContent = String(totalTasks);
+      document.getElementById('summary-archives-count').textContent = String(readyArchives);
+      document.getElementById('summary-raw-bytes').textContent = formatBytes(sumRaw);
+      document.getElementById('summary-comp-bytes').textContent = formatBytes(sumComp);
+
+      const liveTasks = state.tasks.filter((t) => t.task_mode === 'LIVE_CONTINUOUS');
+      const liveSelect = document.getElementById('live-task-select');
+      const candidateLive = liveTasks.length ? liveTasks : state.tasks;
+      if (!state.activeLiveTaskId || !candidateLive.some((t) => t.id === state.activeLiveTaskId)) {
+        state.activeLiveTaskId = candidateLive[0]?.id || null;
+      }
+      liveSelect.innerHTML = candidateLive.length
+        ? candidateLive.map((t) => `<option value="${escapeHtml(t.id)}">${escapeHtml(t.name)} (${escapeHtml(t.status)})</option>`).join('')
+        : '<option value="">Нет доступных задач</option>';
+      if (state.activeLiveTaskId) liveSelect.value = state.activeLiveTaskId;
+
+      const oneShotTask = state.tasks.find((t) => t.archive_exists) || state.tasks[0];
       if (oneShotTask && !document.getElementById('inspect-archive-path').value) {
         document.getElementById('inspect-archive-path').value = oneShotTask.output_archive_path;
       }
@@ -968,120 +1892,152 @@
       renderTasksList();
     }
 
+    function statusMeta(status) {
+      const s = String(status || 'IDLE').toUpperCase();
+      if (s === 'COMPLETED' || s === 'ACTIVE_MONITORING') return { label: s === 'COMPLETED' ? 'Завершена' : 'Мониторинг', cls: 'ok' };
+      if (s === 'RUNNING') return { label: 'Выполняется', cls: 'run' };
+      if (s === 'PAUSED') return { label: 'На паузе', cls: 'warn' };
+      if (s === 'ERROR') return { label: 'Ошибка', cls: 'err' };
+      return { label: s, cls: '' };
+    }
+
     function renderTasksList() {
       const container = document.getElementById('tasks-list-container');
-      if (!currentTasks.length) {
-        container.innerHTML = '<div style="color:var(--text-secondary); padding:12px;">Задач пока нет. Создайте новую задачу выше.</div>';
+      const visibleTasks = state.taskFilter === 'ALL'
+        ? state.tasks
+        : state.tasks.filter((t) => t.task_mode === state.taskFilter);
+
+      if (!visibleTasks.length) {
+        container.innerHTML = '<div class="empty-state">Нет задач, соответствующих выбранному фильтру.</div>';
         return;
       }
 
-      let html = '';
-      for (const t of currentTasks) {
+      container.innerHTML = visibleTasks.map((t) => {
         const st = t.last_stats;
-        const modeBadge = t.task_mode === 'ONE_SHOT_MAX'
-          ? '<span class="badge badge-chain">Вариант 1: Максимальное сжатие</span>'
-          : '<span class="badge badge-cold">Вариант 2: Живое сжатие (Cold-First)</span>';
+        const sm = statusMeta(t.status);
+        const modeText = t.task_mode === 'ONE_SHOT_MAX'
+          ? 'Вариант 1: Максимальное сжатие'
+          : 'Вариант 2: Живое сжатие (Cold-First)';
+        const encText = t.has_password ? `AEAD ${t.aead_cipher}` : 'Без шифрования';
+        const solidText = `Solid ${t.solid_block_size_mb} МБ`;
+
+        const canPause = t.status === 'ACTIVE_MONITORING' || t.status === 'RUNNING';
+        const canResume = t.status === 'PAUSED';
+        const isLive = t.task_mode === 'LIVE_CONTINUOUS';
+
+        const safeName = escapeHtml(t.name);
+        const actionButtons = [
+          `<button class="btn btn-primary btn-sm" type="button" data-action="start" data-task-id="${escapeHtml(t.id)}" aria-label="${t.archive_exists && !isLive ? 'Пересжать' : 'Запустить'}: ${safeName}">${t.archive_exists && !isLive ? 'Пересжать' : 'Запустить'}</button>`,
+          canResume ? `<button class="btn btn-success btn-sm" type="button" data-action="resume" data-task-id="${escapeHtml(t.id)}" aria-label="Возобновить: ${safeName}">Возобновить</button>` : '',
+          canPause ? `<button class="btn btn-warn btn-sm" type="button" data-action="pause" data-task-id="${escapeHtml(t.id)}" aria-label="Пауза: ${safeName}">Пауза</button>` : '',
+          isLive ? `<button class="btn btn-sm" type="button" data-action="open-live" data-task-id="${escapeHtml(t.id)}" aria-label="Очередь папок: ${safeName}">Очередь папок</button>` : '',
+          t.archive_exists ? `<button class="btn btn-sm" type="button" data-action="open-restore" data-archive-path="${escapeHtml(t.output_archive_path)}" aria-label="Открыть .rsvx: ${safeName}">Открыть .rsvx</button>` : '',
+          `<button class="btn btn-sm" type="button" data-action="history" data-task-id="${escapeHtml(t.id)}" aria-label="История запусков: ${safeName}">История</button>`,
+          `<button class="btn btn-sm" type="button" data-action="rename" data-task-id="${escapeHtml(t.id)}" aria-label="Переименовать: ${safeName}">Переименовать</button>`,
+          `<button class="btn btn-danger btn-sm" type="button" data-action="delete" data-task-id="${escapeHtml(t.id)}" aria-label="Удалить: ${safeName}">Удалить</button>`,
+        ].filter(Boolean).join('');
 
         let statsHtml = '';
         if (st) {
           const chainsStr = Object.entries(st.chain_distribution || {})
-            .map(([k, v]) => `${k}: ${v} ф.`)
-            .join(' • ');
+            .map(([k, v]) => `${k}: ${v}`)
+            .join(' · ');
           statsHtml = `
-            <div class="grid-4" style="margin-top:12px;">
-              <div class="stat-box">
-                <div class="stat-label">Исходный / Сжатый объем</div>
-                <div class="stat-val" style="font-size:15px;">${formatBytes(st.uncompressed_bytes)} &rarr; ${formatBytes(st.compressed_bytes)}</div>
+            <div class="task-metrics-line">
+              <div>
+                <div class="tm-label">Исходный → Сжатый</div>
+                <div class="tm-val num">${formatBytes(st.uncompressed_bytes)} → ${formatBytes(st.compressed_bytes)}</div>
               </div>
-              <div class="stat-box">
-                <div class="stat-label">Коэффициент / Экономия</div>
-                <div class="stat-val" style="font-size:15px; color:#34d399;">${st.compression_ratio}x (-${st.space_savings_pct}%)</div>
+              <div>
+                <div class="tm-label">Коэффициент / Экономия</div>
+                <div class="tm-val num" style="color:#34d399;">${st.compression_ratio}x (−${st.space_savings_pct}%)</div>
               </div>
-              <div class="stat-box">
-                <div class="stat-label">Файлов / Вложенных Reflate</div>
-                <div class="stat-val" style="font-size:15px;">${st.total_files} ф. / ${st.nested_containers_deconstructed} конт. (${st.virtual_inner_files_indexed || 0} внутр.)</div>
+              <div>
+                <div class="tm-label">Файлы / Вложенные Reflate</div>
+                <div class="tm-val num">${st.total_files} ф. · ${st.nested_containers_deconstructed} конт. (${st.virtual_inner_files_indexed || 0} внутр.)</div>
               </div>
-              <div class="stat-box">
-                <div class="stat-label">Merkle Root BLAKE3</div>
-                <div class="stat-val mono" style="font-size:12px; color:#c084fc;">${(st.merkle_root_hex || '').slice(0, 24)}...</div>
+              <div>
+                <div class="tm-label">Merkle Root BLAKE3</div>
+                <div class="tm-val mono" style="font-size:12px;">${escapeHtml((st.merkle_root_hex || '').slice(0, 20))}…</div>
               </div>
             </div>
-            <div style="margin-top:8px; font-size:12px; color:var(--text-secondary);">
-              <strong>Распределение цепочек:</strong> ${escapeHtml(chainsStr) || '—'} | <strong>Файл архива:</strong> <span class="mono">${escapeHtml(t.output_archive_path)}</span> (${formatBytes(t.archive_size_bytes)})
+            <div class="task-chains-foot">
+              Цепочки: <span class="mono">${escapeHtml(chainsStr || '—')}</span> · Файл: <span class="mono">${escapeHtml(t.output_archive_path)}</span> (${formatBytes(t.archive_size_bytes)})
             </div>
           `;
         } else {
-          statsHtml = `<div style="margin-top:8px; font-size:12px; color:var(--text-secondary);">Архив еще не формировался. Нажмите «Запустить сжатие». Выходной путь: <span class="mono">${escapeHtml(t.output_archive_path)}</span></div>`;
+          statsHtml = `
+            <div class="task-chains-foot">
+              Архив ещё не сформирован. Выходной путь: <span class="mono">${escapeHtml(t.output_archive_path)}</span>
+            </div>
+          `;
         }
 
-        html += `
-          <div style="border:1px solid var(--border); border-radius:10px; padding:14px 16px; margin-bottom:12px; background:rgba(14,21,37,0.45);">
-            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+        return `
+          <article class="task-row" data-task-card="${escapeHtml(t.id)}">
+            <div class="task-row-top">
               <div>
-                <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
-                  <strong style="font-size:15px;">${escapeHtml(t.name)}</strong>
-                  ${modeBadge}
-                  <span class="badge badge-clean">${escapeHtml(t.status)}</span>
-                  ${t.has_password ? '<span class="badge badge-warm">Защищено паролем (AEAD)</span>' : ''}
+                <div class="task-name">${escapeHtml(t.name)}</div>
+                <div class="task-meta">
+                  <span class="status-text ${sm.cls}">${escapeHtml(sm.label)}</span>
+                  <span class="meta-sep" aria-hidden="true">·</span>
+                  <span>${escapeHtml(modeText)}</span>
+                  <span class="meta-sep" aria-hidden="true">·</span>
+                  <span>${escapeHtml(solidText)}</span>
+                  <span class="meta-sep" aria-hidden="true">·</span>
+                  <span>${escapeHtml(encText)}</span>
                 </div>
-                <div class="mono" style="font-size:12px; color:var(--text-secondary); margin-top:4px;">
-                  Источники: ${escapeHtml((t.source_paths || []).join(', '))}
+                <div class="task-paths mono">
+                  <span>Источник: ${escapeHtml((t.source_paths || []).join(', '))}</span>
                 </div>
               </div>
-              <div style="display:flex; gap:8px; flex-wrap:wrap;">
-                <button class="btn btn-primary btn-sm" onclick="startTask('${escapeHtml(t.id)}')"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px; margin-right:4px;"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>Запустить</button>
-                <button class="btn btn-success btn-sm" onclick="resumeTask('${escapeHtml(t.id)}')"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px; margin-right:4px;"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>Возобновить</button>
-                <button class="btn btn-warning btn-sm" onclick="pauseTask('${escapeHtml(t.id)}')"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px; margin-right:4px;"><rect x="6" y="4" width="4" height="16"></rect><rect x="14" y="4" width="4" height="16"></rect></svg>Пауза</button>
-                ${t.task_mode === 'LIVE_CONTINUOUS' ? `<button class="btn btn-sm" onclick="openLiveQueueForTask('${escapeHtml(t.id)}')">Очередь Cold-First (20 папок)</button>` : ''}
-                ${t.archive_exists ? `<button class="btn btn-success btn-sm" onclick="openRestoreForArchive('${escapeHtml(t.output_archive_path.replace(/\\/g, '/'))}')">Открыть / Распаковать .rsvx</button>` : ''}
-                <button class="btn btn-sm" onclick="renameTaskPrompt('${escapeHtml(t.id)}', '${escapeHtml(t.name.replace(/'/g, "\\'"))}')">Переименовать</button>
-                <button class="btn btn-danger btn-sm" onclick="deleteTask('${escapeHtml(t.id)}')">Удалить</button>
-              </div>
+              <div class="btn-row">${actionButtons}</div>
             </div>
+
             <div class="task-progress" id="task-progress-${escapeHtml(t.id)}" role="status" aria-live="polite" hidden>
               <div class="task-progress-header">
-                <span class="task-progress-label" data-progress-label>Подготовка…</span>
-                <span class="task-progress-meta" data-progress-meta></span>
+                <span data-progress-label>Подготовка…</span>
+                <span class="mono" data-progress-meta></span>
               </div>
               <div class="task-progress-track" role="progressbar" aria-label="Прогресс сжатия" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" data-progress-bar>
                 <div class="task-progress-fill" data-progress-fill></div>
               </div>
             </div>
+
             ${statsHtml}
-          </div>
+          </article>
         `;
-      }
-      container.innerHTML = html;
-      renderTaskProgress(latestTaskProgress);
+      }).join('');
+
+      renderTaskProgress(state.latestTaskProgress);
     }
 
     function renderTaskProgress(progressByTask) {
-      latestTaskProgress = progressByTask || {};
-      for (const [taskId, progress] of Object.entries(latestTaskProgress)) {
+      state.latestTaskProgress = progressByTask || {};
+      const phaseLabels = {
+        starting: 'Подготовка к сжатию',
+        analyzing: 'Анализ файлов (24D)',
+        compressing: 'Упаковка Solid-фреймов',
+        completed: 'Сжатие завершено',
+        error: 'Ошибка при сжатии',
+        waiting: 'Ожидание условий Governor',
+        paused: 'Сжатие приостановлено',
+      };
+      for (const [taskId, progress] of Object.entries(state.latestTaskProgress)) {
         const card = document.getElementById(`task-progress-${taskId}`);
         if (!card || !progress) continue;
         card.hidden = false;
         const status = String(progress.status || 'RUNNING').toUpperCase();
-        const safeStatus = ['RUNNING', 'WAITING', 'PAUSED', 'COMPLETED', 'ERROR'].includes(status)
-          ? status : 'RUNNING';
+        const safeStatus = ['RUNNING', 'WAITING', 'PAUSED', 'COMPLETED', 'ERROR'].includes(status) ? status : 'RUNNING';
         card.dataset.status = safeStatus;
 
-        const phaseLabels = {
-          starting: 'Подготовка к сжатию',
-          analyzing: 'Анализ файлов',
-          compressing: 'Упаковка Solid-фреймов',
-          completed: 'Сжатие завершено',
-          error: 'Ошибка при сжатии',
-          waiting: 'Ожидание условий или очереди',
-          paused: 'Сжатие приостановлено',
-        };
         const label = safeStatus === 'PAUSED'
           ? phaseLabels.paused
           : safeStatus === 'WAITING'
             ? phaseLabels.waiting
             : safeStatus === 'ERROR'
               ? phaseLabels.error
-              : (phaseLabels[progress.phase] || `Этап: ${String(progress.phase || 'обработка').slice(0, 40)}`);
+              : (phaseLabels[progress.phase] || `Этап: ${String(progress.phase || 'обработка')}`);
         card.querySelector('[data-progress-label]').textContent = label;
 
         const fraction = Math.min(1, Math.max(0, Number(progress.progress) || 0));
@@ -1089,154 +2045,134 @@
         const details = progress.details || {};
         const counts = [];
         if (Number.isFinite(details.analyzed_files) && Number.isFinite(details.total_files)) {
-          counts.push(`Файлы: ${details.analyzed_files} / ${details.total_files}`);
+          counts.push(`Файлы: ${details.analyzed_files}/${details.total_files}`);
         } else if (Number.isFinite(details.discovered_files)) {
-          counts.push(`Найдено файлов: ${details.discovered_files}`);
+          counts.push(`Найдено: ${details.discovered_files}`);
         }
         if (Number.isFinite(details.completed_frames) && Number.isFinite(details.total_frames)) {
-          counts.push(`Фреймы: ${details.completed_frames} / ${details.total_frames}`);
+          counts.push(`Фреймы: ${details.completed_frames}/${details.total_frames}`);
         }
-        const meta = safeStatus === 'WAITING'
-          ? 'Ожидание запуска'
-          : safeStatus === 'PAUSED'
-            ? `${percent}% • на паузе`
-            : safeStatus === 'ERROR'
-              ? 'Операция завершилась с ошибкой'
-              : `${percent}%${counts.length ? ` • ${counts.join(' • ')}` : ''}`;
-        card.querySelector('[data-progress-meta]').textContent = meta;
+        card.querySelector('[data-progress-meta]').textContent = `${percent}%${counts.length ? ` · ${counts.join(' · ')}` : ''}`;
         const bar = card.querySelector('[data-progress-bar]');
         bar.setAttribute('aria-valuenow', String(percent));
-        bar.setAttribute('aria-valuetext', `${percent}% — ${label}`);
         card.querySelector('[data-progress-fill]').style.width = `${percent}%`;
       }
     }
 
-    async function createTask() {
-      try {
-        const name = document.getElementById('new-task-name').value.trim();
-        const task_mode = document.getElementById('new-task-mode').value;
-        const src = document.getElementById('new-task-src').value.trim();
-        const out = document.getElementById('new-task-out').value.trim();
-        const password = document.getElementById('new-task-pass').value;
-        const aead_cipher = document.getElementById('new-task-cipher').value;
-        const solid_block_size_mb = parseInt(document.getElementById('new-task-solid').value, 10);
+    async function handleCreateTask(ev) {
+      ev.preventDefault();
+      const name = document.getElementById('new-task-name').value.trim();
+      const task_mode = document.getElementById('new-task-mode').value;
+      const src = document.getElementById('new-task-src').value.trim();
+      const out = document.getElementById('new-task-out').value.trim();
+      const password = document.getElementById('new-task-pass').value;
+      const aead_cipher = document.getElementById('new-task-cipher').value;
+      const solid_block_size_mb = parseInt(document.getElementById('new-task-solid').value, 10);
 
-        if (!name || !src || !out) {
-          showToast('Заполните название задачи, исходный путь и путь к архиву .rsvx');
+      if (!name || !src || !out) {
+        showToast('Заполните название задачи, исходный путь и путь к архиву .rsvx', 'err');
+        return;
+      }
+
+      const btn = document.getElementById('btn-create-task');
+      await withButtonBusy(btn, async () => {
+        try {
+          const res = await apiCall('/api/v1/tasks', {
+            method: 'POST',
+            body: JSON.stringify({
+              name,
+              task_mode,
+              source_paths: [src],
+              output_archive_path: out,
+              password: password || null,
+              aead_cipher,
+              solid_block_size_mb,
+            }),
+          });
+          showToast(`Задача «${res.task.name}» создана`, 'ok');
+          await loadOverviewAndTasks();
+        } catch (e) {
+          showToast(`Ошибка: ${e.message}`, 'err');
+        }
+      });
+    }
+
+    async function openRunsModal(taskId) {
+      const task = state.tasks.find((t) => t.id === taskId);
+      const modal = document.getElementById('modal-runs');
+      const body = document.getElementById('runs-modal-body');
+      document.getElementById('modal-runs-title').textContent = `История запусков: ${task ? task.name : taskId}`;
+      body.innerHTML = '<div class="empty-state">Загрузка истории…</div>';
+      modal.showModal();
+      try {
+        const data = await apiCall(`/api/v1/tasks/${taskId}/runs?limit=25`);
+        const runs = data.runs || [];
+        if (!runs.length) {
+          body.innerHTML = '<div class="empty-state">История запусков для этой задачи пока пуста.</div>';
           return;
         }
-        const res = await apiCall('/api/v1/tasks', {
-          method: 'POST',
-          body: JSON.stringify({
-            name,
-            task_mode,
-            source_paths: [src],
-            output_archive_path: out,
-            password: password || null,
-            aead_cipher,
-            solid_block_size_mb
-          })
-        });
-        showToast(`Задача «${res.task.name}» успешно создана!`);
-        await loadOverviewAndTasks();
+        body.innerHTML = `
+          <div class="table-wrap" style="max-height:360px;">
+            <table>
+              <thead>
+                <tr>
+                  <th>Время</th>
+                  <th>Статус</th>
+                  <th>Цепочка</th>
+                  <th class="num-col">Файлов</th>
+                  <th class="num-col">Исходный</th>
+                  <th class="num-col">Сжатый</th>
+                  <th class="num-col">Коэфф.</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${runs.map((r) => `
+                  <tr>
+                    <td class="mono">${escapeHtml(formatTimestampMs(r.finished_at_utc || r.started_at_utc))}</td>
+                    <td><span class="code-tag clean">${escapeHtml(r.status)}</span></td>
+                    <td><span class="code-tag">${escapeHtml(r.dominant_chain_id || '—')}</span></td>
+                    <td class="num-col">${r.files_processed}</td>
+                    <td class="num-col">${formatBytes(r.uncompressed_bytes)}</td>
+                    <td class="num-col">${formatBytes(r.compressed_bytes)}</td>
+                    <td class="num-col">${Number(r.compression_ratio || 1).toFixed(2)}x</td>
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table>
+          </div>
+        `;
       } catch (e) {
-        showToast('Ошибка: ' + e.message);
+        body.innerHTML = `<div class="notice-box err">${escapeHtml(e.message)}</div>`;
       }
-    }
-
-    async function startTask(taskId) {
-      try {
-        showToast('Выполняется интеллектуальный анализ и многоступенчатое сжатие...');
-        const res = await apiCall(`/api/v1/tasks/${taskId}/start`, { method: 'POST' });
-        showToast('Сжатие успешно выполнено! Архив .rsvx обновлен и верифицирован.');
-        await loadOverviewAndTasks();
-      } catch (e) {
-        showToast('Ошибка запуска: ' + e.message);
-      }
-    }
-
-    async function pauseTask(taskId) {
-      try {
-        const res = await apiCall(`/api/v1/tasks/${taskId}/pause`, { method: 'POST' });
-        showToast('Задача остановлена (пауза)');
-        await loadOverviewAndTasks();
-      } catch (e) {
-        showToast('Ошибка остановки: ' + e.message);
-      }
-    }
-
-    async function resumeTask(taskId) {
-      try {
-        const res = await apiCall(`/api/v1/tasks/${taskId}/resume`, { method: 'POST' });
-        showToast('Задача возобновлена');
-        await loadOverviewAndTasks();
-      } catch (e) {
-        showToast('Ошибка возобновления: ' + e.message);
-      }
-    }
-
-    async function renameTaskPrompt(taskId, oldName) {
-      const newName = prompt('Введите новое название задачи:', oldName);
-      if (!newName || newName.trim() === oldName) return;
-      try {
-        await apiCall(`/api/v1/tasks/${taskId}`, {
-          method: 'PATCH',
-          body: JSON.stringify({ name: newName.trim() })
-        });
-        showToast('Задача переименована');
-        await loadOverviewAndTasks();
-      } catch (e) {
-        showToast('Ошибка: ' + e.message);
-      }
-    }
-
-    async function deleteTask(taskId) {
-      try {
-        await apiCall(`/api/v1/tasks/${taskId}?delete_archive_file=false`, { method: 'DELETE' });
-        showToast('Задача удалена');
-        await loadOverviewAndTasks();
-      } catch (e) {
-        showToast('Ошибка удаления: ' + e.message);
-      }
-    }
-
-    function openLiveQueueForTask(taskId) {
-      activeLiveTaskId = taskId;
-      const btn = document.querySelectorAll('.tab-btn')[1];
-      switchTab('tab-live', btn);
-    }
-
-    function openRestoreForArchive(archivePath) {
-      document.getElementById('inspect-archive-path').value = archivePath;
-      const btn = document.querySelectorAll('.tab-btn')[2];
-      switchTab('tab-restore', btn);
-      inspectArchive();
     }
 
     // ==================================================================
-    // ВКЛАДКА 2: COLD-FIRST QUEUE & GOVERNOR
+    // ВКЛАДКА 2: COLD-FIRST & GOVERNOR
     // ==================================================================
     async function loadColdQueue(taskId) {
-      const tid = taskId || activeLiveTaskId;
+      const tid = taskId || state.activeLiveTaskId;
       if (!tid) return;
       try {
         const data = await apiCall(`/api/v1/tasks/${tid}/cold-queue`);
+        state.coldQueueData = data;
         renderGovernorHeader(data.governor);
-        renderColdQueueTable(data);
+        renderColdQueueTable();
       } catch (e) {
-        showToast('Ошибка загрузки очереди: ' + e.message);
+        showToast(`Ошибка загрузки очереди: ${e.message}`, 'err');
       }
     }
 
-    function renderColdQueueTable(data) {
-      const q = data.cold_queue || [];
+    function renderColdQueueTable() {
+      const data = state.coldQueueData;
+      if (!data) return;
+      const allQueue = data.cold_queue || [];
       document.getElementById('live-queue-counters').textContent =
-        `Всего папок в дереве: ${data.total_directories} | Ожидают сжатия (Dirty): ${data.dirty_directories_count} | Уже сжато (Clean): ${data.clean_directories_count} | Следующая самая холодная: ${data.next_coldest_dir || 'Все сжаты'}`;
+        `Папок: ${data.total_directories} · Ожидают (Dirty): ${data.dirty_directories_count} · Сжаты (Clean): ${data.clean_directories_count} · Следующая: ${data.next_coldest_dir || 'Все сжаты'}`;
 
       const selectEl = document.getElementById('live-mutate-dir');
       const prevVal = selectEl.value;
-      selectEl.innerHTML = q.map(d =>
-        `<option value="${escapeHtml(d.rel_path === '/' ? '' : d.rel_path)}">${escapeHtml(d.rel_path)} (${escapeHtml(d.age_human)}, статус: ${escapeHtml(d.status)})</option>`
+      selectEl.innerHTML = allQueue.map((d) =>
+        `<option value="${escapeHtml(d.rel_path === '/' ? '' : d.rel_path)}">${escapeHtml(d.rel_path)} (${escapeHtml(d.age_human)} · ${escapeHtml(d.status)})</option>`
       ).join('');
       if (prevVal) selectEl.value = prevVal;
 
@@ -1244,275 +2180,411 @@
       const shiftBox = document.getElementById('live-shift-log');
       if (shiftEvents.length > 0) {
         const lastEv = shiftEvents[shiftEvents.length - 1];
-        shiftBox.innerHTML = `<strong>Последняя динамическая перестановка очереди:</strong> Событие <span class="mono">${escapeHtml(lastEv.event_type.toUpperCase())}</span> в папке <span class="mono">${escapeHtml(lastEv.dir_rel_path)}</span> (файл <span class="mono">${escapeHtml(lastEv.file_rel_path)}</span>) &rarr; метка T_own обновлена, папка перемещена в «теплый» хвост очереди!`;
+        shiftBox.innerHTML = `<strong>Последняя перестановка:</strong> <span class="mono">${escapeHtml(lastEv.event_type.toUpperCase())}</span> в <span class="mono">${escapeHtml(lastEv.dir_rel_path)}</span> (файл <span class="mono">${escapeHtml(lastEv.file_rel_path)}</span>) — метка T_own обновлена, папка перенесена в теплый хвост очереди.`;
       } else {
-        shiftBox.textContent = 'Событий изменения файлов на лету еще не вызывалось. Выберите любую холодную папку выше и нажмите «Выполнить изменение».';
+        shiftBox.textContent = 'Событий изменения файлов пока не вызывалось. Выберите холодную папку и выполните событие ФС.';
       }
 
+      const filtered = allQueue.filter((d) => {
+        if (state.queueFilter === 'DIRTY' && d.status === 'CLEAN') return false;
+        if (state.queueFilter === 'CLEAN' && d.status !== 'CLEAN') return false;
+        if (state.queueSearch && !String(d.rel_path).toLowerCase().includes(state.queueSearch)) return false;
+        return true;
+      });
+
       const tbody = document.getElementById('cold-queue-tbody');
-      tbody.innerHTML = q.map(d => {
-        let badgeClass = 'badge-cold';
-        if (d.status === 'CLEAN') badgeClass = 'badge-clean';
-        else if (d.status === 'WARM_DEFERRED') badgeClass = 'badge-warm';
+      if (!filtered.length) {
+        tbody.innerHTML = '<tr><td colspan="9" class="empty-state">Нет папок, удовлетворяющих фильтру.</td></tr>';
+        return;
+      }
+
+      tbody.innerHTML = filtered.map((d) => {
+        let statusTag = 'cold';
+        if (d.status === 'CLEAN') statusTag = 'clean';
+        else if (d.status === 'WARM_DEFERRED') statusTag = 'warm';
 
         const rankHtml = d.cold_rank !== null
-          ? `<span class="badge ${d.cold_rank === 1 ? 'badge-cold' : 'badge-chain'}">#${d.cold_rank} ${d.cold_rank === 1 ? '(САМАЯ ХОЛОДНАЯ)' : ''}</span>`
-          : '<span class="badge badge-clean">СЖАТА</span>';
+          ? `<span class="code-tag ${d.cold_rank === 1 ? 'cold' : ''}">#${d.cold_rank}${d.cold_rank === 1 ? ' ХОЛОДНАЯ' : ''}</span>`
+          : '<span class="code-tag clean">СЖАТА</span>';
 
-        const relArg = escapeHtml((d.rel_path === '/' ? '' : d.rel_path).replace(/'/g, "\\'"));
+        const relTarget = d.rel_path === '/' ? '' : d.rel_path;
         return `
           <tr>
             <td>${rankHtml}</td>
             <td class="mono">${escapeHtml(d.rel_path)}</td>
-            <td>${d.depth}</td>
+            <td class="num-col">${d.depth}</td>
             <td>${escapeHtml(d.age_human)}</td>
-            <td><strong>${d.dirty_count}</strong></td>
-            <td>${formatBytes(d.dirty_bytes)}</td>
-            <td>${d.compressed_count}</td>
-            <td><span class="badge ${badgeClass}">${escapeHtml(d.status)}</span></td>
+            <td class="num-col"><strong>${d.dirty_count}</strong></td>
+            <td class="num-col">${formatBytes(d.dirty_bytes)}</td>
+            <td class="num-col">${d.compressed_count}</td>
+            <td><span class="code-tag ${statusTag}">${escapeHtml(d.status)}</span></td>
             <td>
-              <button class="btn btn-sm" onclick="quickTouchFolder('${relArg}')">Изменить файл (Сделать теплой)</button>
+              <button class="btn btn-sm" type="button" data-touch-dir="${escapeHtml(relTarget)}">Сделать теплой</button>
             </td>
           </tr>
         `;
       }).join('');
     }
 
-    async function simulateGovernor(mode) {
+    async function simulateGovernor(mode, btn) {
       let payload = {};
       if (mode === 'eligible') payload = { reset_to_eligible: true };
       else if (mode === 'user_active') payload = { trigger_user_activity: true };
       else if (mode === 'high_cpu') payload = { cpu_pct: 68.4, idle_sec: 1200.0 };
+      else if (mode === 'clear') payload = { clear_simulation: true };
 
-      const gov = await apiCall('/api/v1/telemetry/governor/simulate', {
-        method: 'POST',
-        body: JSON.stringify(payload)
-      });
-      renderGovernorHeader(gov);
-      showToast(gov.reason);
-    }
-
-    async function stepColdestFolder(forceBypass) {
-      if (!activeLiveTaskId) return;
-      try {
-        const res = await apiCall(`/api/v1/tasks/${activeLiveTaskId}/step-coldest?force_bypass_governor=${forceBypass}`, {
-          method: 'POST'
-        });
-        renderGovernorHeader(res.governor);
-        if (res.executed) {
-          showToast(`Самая холодная папка «${res.compressed_dir}» успешно сжата (${res.processed_files.length} файлов)!`);
-        } else {
-          showToast(`Сжатие приостановлено: ${res.reason}`);
+      await withButtonBusy(btn, async () => {
+        try {
+          const gov = await apiCall('/api/v1/telemetry/governor/simulate', {
+            method: 'POST',
+            body: JSON.stringify(payload),
+          });
+          renderGovernorHeader(gov);
+          showToast(gov.reason, gov.can_compress ? 'ok' : 'info');
+        } catch (e) {
+          showToast(`Ошибка симуляции: ${e.message}`, 'err');
         }
-        await loadColdQueue(activeLiveTaskId);
-        await loadOverviewAndTasks();
-      } catch (e) {
-        showToast('Ошибка: ' + e.message);
-      }
+      });
     }
 
-    async function triggerFsMutation() {
-      if (!activeLiveTaskId) return;
-      const dir_rel_path = document.getElementById('live-mutate-dir').value;
-      const event_type = document.getElementById('live-mutate-type').value;
-      await applyFsMutation(dir_rel_path, event_type);
+    async function stepColdestFolder(btn) {
+      if (!state.activeLiveTaskId) return;
+      await withButtonBusy(btn, async () => {
+        try {
+          const res = await apiCall(`/api/v1/tasks/${state.activeLiveTaskId}/step-coldest?force_bypass_governor=false`, {
+            method: 'POST',
+          });
+          renderGovernorHeader(res.governor);
+          if (res.executed) {
+            showToast(`Папка «${res.compressed_dir}» сжата (${res.processed_files.length} файлов)`, 'ok');
+          } else {
+            showToast(`Сжатие отложено: ${res.reason}`);
+          }
+          await loadColdQueue(state.activeLiveTaskId);
+          await loadOverviewAndTasks();
+        } catch (e) {
+          showToast(`Ошибка шага: ${e.message}`, 'err');
+        }
+      });
     }
 
-    async function quickTouchFolder(dirRelPath) {
-      await applyFsMutation(dirRelPath, 'modified');
-    }
-
-    async function applyFsMutation(dir_rel_path, event_type) {
-      try {
-        const res = await apiCall(`/api/v1/tasks/${activeLiveTaskId}/simulate-fs-event`, {
-          method: 'POST',
-          body: JSON.stringify({ dir_rel_path, event_type })
-        });
-        showToast(`Событие ${event_type.toUpperCase()} в папке «${dir_rel_path || '/'}» обработано: папка перемещена в конец очереди Cold-First!`);
-        renderColdQueueTable(res.live_status);
-      } catch (e) {
-        showToast('Ошибка: ' + e.message);
-      }
+    async function applyFsMutation(dir_rel_path, event_type, btn) {
+      if (!state.activeLiveTaskId) return;
+      await withButtonBusy(btn, async () => {
+        try {
+          const res = await apiCall(`/api/v1/tasks/${state.activeLiveTaskId}/simulate-fs-event`, {
+            method: 'POST',
+            body: JSON.stringify({ dir_rel_path, event_type }),
+          });
+          state.coldQueueData = res.live_status;
+          renderColdQueueTable();
+          showToast(`Событие ${event_type.toUpperCase()} в «${dir_rel_path || '/'}» перенесло папку в теплый хвост`, 'ok');
+        } catch (e) {
+          showToast(`Ошибка события ФС: ${e.message}`, 'err');
+        }
+      });
     }
 
     // ==================================================================
-    // ВКЛАДКА 3: ПРОСМОТР И ПОБИТОВАЯ РАСПАКОВКА АРХИВА .RSVX
+    // ВКЛАДКА 3: ПРОВОДНИК И РАСПАКОВКА .RSVX
     // ==================================================================
-    async function inspectArchive() {
+    async function inspectArchive(btn, opts = {}) {
       const archive_path = document.getElementById('inspect-archive-path').value.trim();
       const password = document.getElementById('inspect-archive-pass').value || null;
       if (!archive_path) {
-        showToast('Укажите путь к архиву .rsvx');
+        if (!opts.silent) showToast('Укажите путь к архиву .rsvx', 'err');
         return;
       }
-      try {
-        const data = await apiCall('/api/v1/archives/inspect', {
-          method: 'POST',
-          body: JSON.stringify({ archive_path, password })
-        });
-        const sb = data.superblock;
-        const tail = data.tail_superblock;
-        document.getElementById('archive-meta-box').innerHTML = `
-          <div class="grid-2">
-            <div class="stat-box">
-              <div class="stat-label">UUID Архива / Формат</div>
-              <div class="stat-val mono" style="font-size:13px;">${sb.archive_uuid_hex.slice(0, 18)}... (v${sb.version})</div>
+      await withButtonBusy(btn, async () => {
+        try {
+          const data = await apiCall('/api/v1/archives/inspect', {
+            method: 'POST',
+            body: JSON.stringify({ archive_path, password }),
+          });
+          state.inspectedArchive = data;
+          const sb = data.superblock;
+          const tail = data.tail_superblock;
+          document.getElementById('archive-meta-box').innerHTML = `
+            <div class="kpi-strip" style="grid-template-columns:repeat(2, minmax(0, 1fr)); margin:0;">
+              <div class="kpi-cell">
+                <div class="kpi-label">UUID / Формат</div>
+                <div class="kpi-val mono" style="font-size:12.5px;">${escapeHtml(sb.archive_uuid_hex.slice(0, 18))}… (v${escapeHtml(sb.version)})</div>
+              </div>
+              <div class="kpi-cell" style="border-right:none;">
+                <div class="kpi-label">Шифрование / CRC64</div>
+                <div class="kpi-val mono" style="font-size:12.5px;">${escapeHtml(sb.aead_cipher)} · 0x${escapeHtml(sb.header_crc64_hex)}</div>
+              </div>
+              <div class="kpi-cell" style="border-top:1px solid var(--border);">
+                <div class="kpi-label">Solid-фреймов / Reflate</div>
+                <div class="kpi-val num" style="font-size:14px;">${tail.total_frames} фреймов · ${data.reflate_recipes_count} конт.</div>
+              </div>
+              <div class="kpi-cell" style="border-top:1px solid var(--border); border-right:none;">
+                <div class="kpi-label">Корень Меркла BLAKE3</div>
+                <div class="kpi-val mono ok" style="font-size:12px;">${escapeHtml(tail.merkle_root_blake3_hex.slice(0, 22))}…</div>
+              </div>
             </div>
-            <div class="stat-box">
-              <div class="stat-label">Шифрование / CRC64 заголовка</div>
-              <div class="stat-val mono" style="font-size:13px;">${sb.aead_cipher} / 0x${sb.header_crc64_hex}</div>
-            </div>
-            <div class="stat-box">
-              <div class="stat-label">Solid-фреймов / Рецептов Reflate</div>
-              <div class="stat-val" style="font-size:15px;">${tail.total_frames} фреймов / ${data.reflate_recipes_count} конт.</div>
-            </div>
-            <div class="stat-box">
-              <div class="stat-label">Корень Меркла BLAKE3</div>
-              <div class="stat-val mono" style="font-size:12px; color:#34d399;">${tail.merkle_root_blake3_hex.slice(0, 24)}...</div>
-            </div>
-          </div>
-        `;
-
-        const tbody = document.getElementById('archive-files-tbody');
-        const files = (data.files || []).filter(f => f.entry_type !== 'dir');
-        tbody.innerHTML = files.map((f, idx) => {
-          let typeBadge = '<span class="badge badge-clean">Файл</span>';
-          if (f.entry_type === 'reflate_container') {
-            typeBadge = '<span class="badge badge-warm">Контейнер Reflate (100% Bit-Exact)</span>';
-          } else if (f.entry_type === 'virtual_inner_file') {
-            typeBadge = '<span class="badge badge-cold">Внутри вложенного архива</span>';
-          }
-          return `
-            <tr>
-              <td><input type="checkbox" class="arch-file-cb" value="${escapeHtml(f.rel_path)}" checked /></td>
-              <td class="mono">${escapeHtml(f.rel_path)}</td>
-              <td>${typeBadge}</td>
-              <td>${formatBytes(f.uncompressed_size)}</td>
-              <td><span class="badge badge-chain">${escapeHtml(f.chain_code_name || 'SOLID')}</span></td>
-              <td class="mono">${escapeHtml(f.blake3_hex.slice(0, 24))}...</td>
-            </tr>
           `;
-        }).join('');
-        showToast(`Каталог архива открыт: ${files.length} файлов доступно для восстановления`);
-      } catch (e) {
-        showToast('Ошибка чтения архива: ' + e.message);
-      }
+          renderArchiveFiles();
+          if (!opts.silent) {
+            showToast(`Каталог архива открыт (${(data.files || []).filter((f) => f.entry_type !== 'dir').length} элементов)`, 'ok');
+          }
+        } catch (e) {
+          if (!opts.silent) showToast(`Ошибка чтения архива: ${e.message}`, 'err');
+        }
+      });
     }
 
-    async function verifyArchiveIntegrity() {
+    function renderArchiveFiles() {
+      const data = state.inspectedArchive;
+      const tbody = document.getElementById('archive-files-tbody');
+      const summary = document.getElementById('archive-files-summary');
+      if (!data) {
+        tbody.innerHTML = '<tr><td colspan="6" class="empty-state">Архив не открыт.</td></tr>';
+        return;
+      }
+      const allFiles = (data.files || []).filter((f) => f.entry_type !== 'dir');
+      const visible = allFiles.filter((f) => !state.archiveSearch || f.rel_path.toLowerCase().includes(state.archiveSearch));
+      summary.textContent = `Показано ${visible.length} из ${allFiles.length} записей · Размер контейнера: ${formatBytes(data.archive_size_bytes)}`;
+
+      if (!visible.length) {
+        tbody.innerHTML = '<tr><td colspan="6" class="empty-state">Совпадений не найдено.</td></tr>';
+        return;
+      }
+
+      tbody.innerHTML = visible.map((f) => {
+        let typeLabel = 'Файл';
+        let typeCls = 'clean';
+        if (f.entry_type === 'reflate_container') {
+          typeLabel = 'Reflate контейнер';
+          typeCls = 'warm';
+        } else if (f.entry_type === 'virtual_inner_file') {
+          typeLabel = 'Вложенный файл';
+          typeCls = 'cold';
+        }
+        return `
+          <tr>
+            <td><input type="checkbox" class="arch-file-cb" value="${escapeHtml(f.rel_path)}" aria-label="Выбрать ${escapeHtml(f.rel_path)}" checked /></td>
+            <td class="mono">${escapeHtml(f.rel_path)}</td>
+            <td><span class="code-tag ${typeCls}">${escapeHtml(typeLabel)}</span></td>
+            <td class="num-col">${formatBytes(f.uncompressed_size)}</td>
+            <td><span class="code-tag">${escapeHtml(f.chain_code_name || 'SOLID')}</span></td>
+            <td class="mono">${escapeHtml((f.blake3_hex || '').slice(0, 16))}…</td>
+          </tr>
+        `;
+      }).join('');
+    }
+
+    async function verifyArchiveIntegrity(btn) {
       const archive_path = document.getElementById('inspect-archive-path').value.trim();
       const password = document.getElementById('inspect-archive-pass').value || null;
-      try {
-        const res = await apiCall('/api/v1/archives/verify', {
-          method: 'POST',
-          body: JSON.stringify({ archive_path, password })
-        });
-        showToast(`Криптографическая проверка успешна! Merkle Root BLAKE3: ${res.merkle_root_blake3_hex.slice(0, 16)}...`);
-      } catch (e) {
-        showToast('Ошибка проверки: ' + e.message);
+      if (!archive_path) {
+        showToast('Укажите путь к архиву .rsvx', 'err');
+        return;
       }
+      await withButtonBusy(btn, async () => {
+        try {
+          const res = await apiCall('/api/v1/archives/verify', {
+            method: 'POST',
+            body: JSON.stringify({ archive_path, password }),
+          });
+          document.getElementById('restore-result-box').innerHTML = `
+            <div class="notice-box ok">
+              <strong>Целостность подтверждена</strong><br/>
+              Фреймов проверено: <strong class="num">${res.total_frames}</strong> · Записей в каталоге: <strong class="num">${res.total_entries}</strong><br/>
+              Merkle Root BLAKE3: <span class="mono">${escapeHtml(res.merkle_root_blake3_hex)}</span>
+            </div>
+          `;
+          showToast('Криптографическая верификация BLAKE3 Merkle пройдена', 'ok');
+        } catch (e) {
+          document.getElementById('restore-result-box').innerHTML = `<div class="notice-box err">${escapeHtml(e.message)}</div>`;
+          showToast(`Ошибка проверки: ${e.message}`, 'err');
+        }
+      });
     }
 
-    function toggleSelectAllArchiveFiles(checked) {
-      document.querySelectorAll('.arch-file-cb').forEach(cb => { cb.checked = checked; });
-    }
-
-    async function runRestore(selectiveOnly) {
+    async function runRestore(selectiveOnly, btn) {
       const archive_path = document.getElementById('inspect-archive-path').value.trim();
       const destination_path = document.getElementById('restore-dest-path').value.trim();
       const password = document.getElementById('inspect-archive-pass').value || null;
+      const include_virtual_inner = document.getElementById('restore-include-virtual').checked;
 
       if (!archive_path || !destination_path) {
-        showToast('Укажите путь к архиву .rsvx и целевую папку распаковки');
+        showToast('Укажите путь к архиву .rsvx и папку назначения', 'err');
         return;
       }
 
       let selected_paths = null;
       if (selectiveOnly) {
-        selected_paths = Array.from(document.querySelectorAll('.arch-file-cb:checked')).map(cb => cb.value);
+        selected_paths = Array.from(document.querySelectorAll('.arch-file-cb:checked')).map((cb) => cb.value);
         if (!selected_paths.length) {
-          showToast('Отметьте хотя бы один файл в таблице ниже');
+          showToast('Отметьте хотя бы один файл в таблице', 'err');
           return;
         }
       }
 
-      try {
-        const res = await apiCall('/api/v1/archives/restore', {
-          method: 'POST',
-          body: JSON.stringify({
-            archive_path,
-            destination_path,
-            password,
-            selected_paths
-          })
-        });
-        const st = res.restore_stats;
-        document.getElementById('restore-result-box').innerHTML = `
-          <div style="padding:12px; border-radius:8px; background:rgba(16,185,129,0.12); border:1px solid rgba(16,185,129,0.4); font-size:13px;">
-            <strong style="color:#34d399;">Побитовое восстановление успешно завершено!</strong><br/>
-            • Восстановлено файлов: <strong>${st.restored_files}</strong> (Проверено BLAKE3: <strong>${st.verified_blake3_files}/${st.restored_files}</strong>)<br/>
-            • Реконструировано вложенных контейнеров (.zip/.tar.gz): <strong>${st.reconstructed_nested_containers}</strong><br/>
-            • Восстановленный объем: <strong>${formatBytes(st.restored_bytes)}</strong> за ${st.elapsed_sec} с<br/>
-            • Папка назначения: <span class="mono">${escapeHtml(st.destination_path)}</span>
-          </div>
-        `;
-        showToast(`Успешно распаковано ${st.restored_files} файлов со 100% совпадением BLAKE3!`);
-      } catch (e) {
-        showToast('Ошибка распаковки: ' + e.message);
-      }
-    }
-
-    // ==================================================================
-    // ВКЛАДКА 4: 24-ПРИЗНАКОВЫЙ ML-АНАЛИЗАТОР
-    // ==================================================================
-    async function runAnalyzerPreview() {
-      const target_path = document.getElementById('analyze-target-path').value.trim();
-      if (!target_path) return;
-      try {
-        const data = await apiCall('/api/v1/analyze/preview', {
-          method: 'POST',
-          body: JSON.stringify({ target_path })
-        });
-        const tbody = document.getElementById('analyzer-tbody');
-        tbody.innerHTML = (data.files || []).map(f => {
-          const ft = f.features;
-          return `
-            <tr>
-              <td class="mono">${escapeHtml(f.rel_path)}</td>
-              <td>${formatBytes(f.size)}</td>
-              <td><span class="badge badge-cold">${escapeHtml(f.magic_family)}</span></td>
-              <td><span class="badge badge-chain">${escapeHtml(f.selected_chain)} (${escapeHtml(f.chain_code_name)})</span></td>
-              <td>${escapeHtml(f.decision_source)} (${(f.confidence * 100).toFixed(0)}%)</td>
-              <td class="mono">${ft.f06_h0_entropy.toFixed(2)} / ${ft.f07_h1_markov_entropy.toFixed(2)} / +${ft.f08_delta_h01_gain.toFixed(2)}</td>
-              <td class="mono">${ft.f21_lz4_probe_ratio.toFixed(3)}</td>
-              <td class="mono">0x${f.simhash64_hex}</td>
-            </tr>
+      await withButtonBusy(btn, async () => {
+        try {
+          const res = await apiCall('/api/v1/archives/restore', {
+            method: 'POST',
+            body: JSON.stringify({
+              archive_path,
+              destination_path,
+              password,
+              selected_paths,
+              include_virtual_inner,
+            }),
+          });
+          const st = res.restore_stats;
+          document.getElementById('restore-result-box').innerHTML = `
+            <div class="notice-box ok">
+              <strong>Восстановление завершено без потерь</strong><br/>
+              Файлов: <strong class="num">${st.restored_files}</strong> (BLAKE3 совпало: <strong class="num">${st.verified_blake3_files}/${st.restored_files}</strong>) ·
+              Контейнеров Reflate: <strong class="num">${st.reconstructed_nested_containers}</strong><br/>
+              Объем: <strong class="num">${formatBytes(st.restored_bytes)}</strong> за <span class="mono">${st.elapsed_sec} с</span><br/>
+              Назначение: <span class="mono">${escapeHtml(st.destination_path)}</span>
+            </div>
           `;
-        }).join('');
-        showToast(`Проанализировано ${data.total_analyzed_files} файлов и построено ${data.solid_clusters.length} Solid-кластеров`);
+          showToast(`Восстановлено ${st.restored_files} файлов со 100% проверкой BLAKE3`, 'ok');
+        } catch (e) {
+          document.getElementById('restore-result-box').innerHTML = `<div class="notice-box err">${escapeHtml(e.message)}</div>`;
+          showToast(`Ошибка распаковки: ${e.message}`, 'err');
+        }
+      });
+    }
+
+    // ==================================================================
+    // ВКЛАДКА 4: ML-АНАЛИЗАТОР
+    // ==================================================================
+    async function runAnalyzerPreview(btn, opts = {}) {
+      const target_path = document.getElementById('analyze-target-path').value.trim();
+      if (!target_path) {
+        if (!opts.silent) showToast('Укажите путь к файлу или папке для анализа', 'err');
+        return;
+      }
+      await withButtonBusy(btn, async () => {
+        try {
+          const data = await apiCall('/api/v1/analyze/preview', {
+            method: 'POST',
+            body: JSON.stringify({ target_path }),
+          });
+          state.analyzedData = data;
+          state.selectedAnalyzedIdx = null;
+          document.getElementById('analyzer-feature-drawer').hidden = true;
+
+          const truncText = data.truncated ? ' (показаны первые 120 файлов)' : '';
+          document.getElementById('analyzer-summary').textContent =
+            `Проанализировано файлов: ${data.total_analyzed_files}${truncText} · Solid-кластеров: ${data.solid_clusters.length}. Нажмите на строку для просмотра 24 признаков.`;
+
+          const distEl = document.getElementById('analyzer-chain-dist');
+          const summaryEntries = Object.entries(data.chain_summary || {});
+          if (summaryEntries.length) {
+            distEl.hidden = false;
+            distEl.innerHTML = summaryEntries.map(([chainId, info]) => `
+              <div class="dist-item">
+                <span class="code-tag">${escapeHtml(chainId)}</span>
+                <span class="num">${info.files} ф. · ${formatBytes(info.bytes)}</span>
+              </div>
+            `).join('');
+          } else {
+            distEl.hidden = true;
+          }
+
+          renderAnalyzerTable();
+          if (!opts.silent) {
+            showToast(`Анализ завершен: ${data.total_analyzed_files} файлов, ${data.solid_clusters.length} кластеров`, 'ok');
+          }
+        } catch (e) {
+          if (!opts.silent) showToast(`Ошибка анализа: ${e.message}`, 'err');
+        }
+      });
+    }
+
+    function renderAnalyzerTable() {
+      const files = state.analyzedData?.files || [];
+      const tbody = document.getElementById('analyzer-tbody');
+      if (!files.length) {
+        tbody.innerHTML = '<tr><td colspan="8" class="empty-state">Файлы не найдены.</td></tr>';
+        return;
+      }
+      tbody.innerHTML = files.map((f, idx) => {
+        const ft = f.features || {};
+        const selectedCls = idx === state.selectedAnalyzedIdx ? 'selected-row' : '';
+        return `
+          <tr class="clickable-row ${selectedCls}" data-analyze-idx="${idx}">
+            <td class="mono" style="max-width:190px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${escapeHtml(f.rel_path)}">${escapeHtml(f.rel_path)}</td>
+            <td class="num-col">${formatBytes(f.size)}</td>
+            <td><span class="code-tag cold">${escapeHtml(f.magic_family)}</span></td>
+            <td><span class="code-tag" title="${escapeHtml(f.chain_code_name)}">${escapeHtml(f.selected_chain)}</span></td>
+            <td style="white-space:nowrap;">${escapeHtml(f.decision_source)} <span class="mono">(${(Number(f.confidence || 0) * 100).toFixed(0)}%)</span></td>
+            <td class="num-col mono">${Number(ft.f06_h0_entropy || 0).toFixed(2)} / ${Number(ft.f07_h1_markov_entropy || 0).toFixed(2)} / +${Number(ft.f08_delta_h01_gain || 0).toFixed(2)}</td>
+            <td class="num-col mono">${Number(ft.f21_lz4_probe_ratio || 0).toFixed(3)}</td>
+            <td class="mono" style="white-space:nowrap;" title="0x${escapeHtml(f.simhash64_hex)}">0x${escapeHtml((f.simhash64_hex || '').slice(0, 12))}…</td>
+          </tr>
+        `;
+      }).join('');
+    }
+
+    function openAnalyzerFeatureDrawer(idx) {
+      const f = state.analyzedData?.files?.[idx];
+      if (!f) return;
+      state.selectedAnalyzedIdx = idx;
+      renderAnalyzerTable();
+      const wrap = document.getElementById('analyzer-table-wrap');
+      if (wrap) wrap.style.maxHeight = '280px';
+      const drawer = document.getElementById('analyzer-feature-drawer');
+      drawer.hidden = false;
+      document.getElementById('drawer-file-title').textContent = `24-признаковый вектор: ${f.rel_path}`;
+      document.getElementById('drawer-file-sub').textContent =
+        `${f.selected_chain} (${f.chain_code_name}) · ${f.magic_family} · ${f.decision_source} · ${formatBytes(f.size)}`;
+
+      const ft = f.features || {};
+      document.getElementById('drawer-feature-grid').innerHTML = Object.entries(ft).map(([k, v]) => `
+        <div class="feature-cell">
+          <div class="feature-cell-k">${escapeHtml(FEATURE_LABELS[k] || k)}</div>
+          <div class="feature-cell-v">${typeof v === 'number' ? v.toFixed(4) : escapeHtml(v)}</div>
+        </div>
+      `).join('');
+      drawer.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+
+    // ==================================================================
+    // ОБНОВЛЕНИЕ И WEBSOCKET
+    // ==================================================================
+    async function refreshAll(opts = {}) {
+      try {
+        await loadOverviewAndTasks();
+        if (state.activeLiveTaskId && document.getElementById('tab-live').classList.contains('active')) {
+          await loadColdQueue(state.activeLiveTaskId);
+        }
+        if (document.getElementById('inspect-archive-path').value && !state.inspectedArchive) {
+          await inspectArchive(null, { silent: Boolean(opts.silent) });
+        }
+        if (document.getElementById('analyze-target-path').value && !state.analyzedData) {
+          await runAnalyzerPreview(null, { silent: Boolean(opts.silent) });
+        }
       } catch (e) {
-        showToast('Ошибка анализа: ' + e.message);
+        showToast(`Ошибка обновления: ${e.message}`, 'err');
       }
     }
 
-    async function refreshAll() {
-      await loadOverviewAndTasks();
-      if (activeLiveTaskId) {
-        await loadColdQueue(activeLiveTaskId);
-      }
-      if (document.getElementById('inspect-archive-path').value) {
-        await inspectArchive();
-      }
-      if (document.getElementById('analyze-target-path').value) {
-        await runAnalyzerPreview();
+    function setWsIndicator(status) {
+      const dot = document.getElementById('ws-dot');
+      const txt = document.getElementById('ws-text');
+      if (status === 'connected') {
+        dot.className = 'ws-dot connected';
+        txt.textContent = 'Телеметрия активна';
+      } else {
+        dot.className = 'ws-dot reconnecting';
+        txt.textContent = 'Переподключение';
       }
     }
 
-    // Подключаем WebSocket для живой телеметрии
     function connectWebSocket() {
+      clearTimeout(state.wsTimer);
       const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const wsUrl = `${proto}//${location.host}/api/v1/ws/events`;
-      const ws = new WebSocket(wsUrl);
+      const ws = new WebSocket(`${proto}//${location.host}/api/v1/ws/events`);
+      state.ws = ws;
+      ws.onopen = () => setWsIndicator('connected');
       ws.onmessage = (ev) => {
         try {
           const msg = JSON.parse(ev.data);
@@ -1523,12 +2595,208 @@
         } catch (_) {}
       };
       ws.onclose = () => {
-        setTimeout(connectWebSocket, 3000);
+        setWsIndicator('reconnecting');
+        state.wsTimer = setTimeout(connectWebSocket, 3000);
+      };
+      ws.onerror = () => {
+        setWsIndicator('reconnecting');
       };
     }
 
+    // ==================================================================
+    // ЕДИНАЯ ДЕЛЕГАЦИЯ СОБЫТИЙ
+    // ==================================================================
+    document.addEventListener('click', async (ev) => {
+      const tabBtn = ev.target.closest('[data-tab]');
+      if (tabBtn) {
+        switchTab(tabBtn.dataset.tab);
+        return;
+      }
+
+      const taskFilterBtn = ev.target.closest('[data-task-filter]');
+      if (taskFilterBtn) {
+        state.taskFilter = taskFilterBtn.dataset.taskFilter;
+        document.querySelectorAll('[data-task-filter]').forEach((b) => b.classList.toggle('active', b === taskFilterBtn));
+        renderTasksList();
+        return;
+      }
+
+      const queueFilterBtn = ev.target.closest('[data-queue-filter]');
+      if (queueFilterBtn) {
+        state.queueFilter = queueFilterBtn.dataset.queueFilter;
+        document.querySelectorAll('[data-queue-filter]').forEach((b) => b.classList.toggle('active', b === queueFilterBtn));
+        renderColdQueueTable();
+        return;
+      }
+
+      const closeBtn = ev.target.closest('[data-close-modal]');
+      if (closeBtn) {
+        const dlg = document.getElementById(closeBtn.dataset.closeModal);
+        if (dlg?.open) dlg.close();
+        return;
+      }
+
+      const simBtn = ev.target.closest('[data-sim-gov]');
+      if (simBtn) {
+        await simulateGovernor(simBtn.dataset.simGov, simBtn);
+        return;
+      }
+
+      const touchBtn = ev.target.closest('[data-touch-dir]');
+      if (touchBtn) {
+        await applyFsMutation(touchBtn.dataset.touchDir, 'modified', touchBtn);
+        return;
+      }
+
+      const analyzeRow = ev.target.closest('[data-analyze-idx]');
+      if (analyzeRow) {
+        openAnalyzerFeatureDrawer(Number(analyzeRow.dataset.analyzeIdx));
+        return;
+      }
+
+      const actionBtn = ev.target.closest('[data-action]');
+      if (actionBtn) {
+        const action = actionBtn.dataset.action;
+        const tid = actionBtn.dataset.taskId;
+        if (action === 'start') {
+          await withButtonBusy(actionBtn, async () => {
+            try {
+              showToast('Запуск анализа и сжатия…');
+              await apiCall(`/api/v1/tasks/${tid}/start`, { method: 'POST' });
+              showToast('Операция сжатия выполнена', 'ok');
+              await loadOverviewAndTasks();
+            } catch (e) {
+              showToast(`Ошибка запуска: ${e.message}`, 'err');
+            }
+          });
+        } else if (action === 'pause') {
+          await withButtonBusy(actionBtn, async () => {
+            try {
+              await apiCall(`/api/v1/tasks/${tid}/pause`, { method: 'POST' });
+              showToast('Задача приостановлена', 'ok');
+              await loadOverviewAndTasks();
+            } catch (e) {
+              showToast(`Ошибка паузы: ${e.message}`, 'err');
+            }
+          });
+        } else if (action === 'resume') {
+          await withButtonBusy(actionBtn, async () => {
+            try {
+              await apiCall(`/api/v1/tasks/${tid}/resume`, { method: 'POST' });
+              showToast('Задача возобновлена', 'ok');
+              await loadOverviewAndTasks();
+            } catch (e) {
+              showToast(`Ошибка возобновления: ${e.message}`, 'err');
+            }
+          });
+        } else if (action === 'open-live') {
+          state.activeLiveTaskId = tid;
+          const liveSel = document.getElementById('live-task-select');
+          if (liveSel) liveSel.value = tid;
+          switchTab('tab-live');
+        } else if (action === 'open-restore') {
+          document.getElementById('inspect-archive-path').value = actionBtn.dataset.archivePath || '';
+          switchTab('tab-restore');
+          await inspectArchive();
+        } else if (action === 'history') {
+          await openRunsModal(tid);
+        } else if (action === 'rename') {
+          const task = state.tasks.find((t) => t.id === tid);
+          state.renameTaskId = tid;
+          document.getElementById('rename-input').value = task ? task.name : '';
+          document.getElementById('modal-rename').showModal();
+          document.getElementById('rename-input').focus();
+        } else if (action === 'delete') {
+          const task = state.tasks.find((t) => t.id === tid);
+          state.deleteTaskId = tid;
+          document.getElementById('delete-desc').textContent =
+            `Вы действительно хотите удалить задачу «${task ? task.name : tid}»?`;
+          document.getElementById('delete-archive-cb').checked = false;
+          document.getElementById('modal-delete').showModal();
+        }
+      }
+    });
+
     window.addEventListener('DOMContentLoaded', async () => {
-      await refreshAll();
+      document.getElementById('create-task-form').addEventListener('submit', handleCreateTask);
+      document.getElementById('btn-preset-corpus').addEventListener('click', fillPresetCorpus);
+      document.getElementById('btn-preset-live').addEventListener('click', fillPresetLive20);
+      document.getElementById('btn-refresh-all').addEventListener('click', () => refreshAll({ silent: false }));
+
+      document.getElementById('live-task-select').addEventListener('change', (ev) => {
+        state.activeLiveTaskId = ev.target.value;
+        loadColdQueue(state.activeLiveTaskId);
+      });
+      document.getElementById('btn-step-coldest').addEventListener('click', (ev) => stepColdestFolder(ev.currentTarget));
+      document.getElementById('btn-trigger-mutation').addEventListener('click', (ev) => {
+        const dir = document.getElementById('live-mutate-dir').value;
+        const type = document.getElementById('live-mutate-type').value;
+        applyFsMutation(dir, type, ev.currentTarget);
+      });
+      document.getElementById('cold-queue-search').addEventListener('input', (ev) => {
+        state.queueSearch = ev.target.value.trim().toLowerCase();
+        renderColdQueueTable();
+      });
+
+      document.getElementById('btn-inspect-archive').addEventListener('click', (ev) => inspectArchive(ev.currentTarget));
+      document.getElementById('btn-verify-archive').addEventListener('click', (ev) => verifyArchiveIntegrity(ev.currentTarget));
+      document.getElementById('btn-restore-full').addEventListener('click', (ev) => runRestore(false, ev.currentTarget));
+      document.getElementById('btn-restore-selective').addEventListener('click', (ev) => runRestore(true, ev.currentTarget));
+      document.getElementById('btn-arch-select-all').addEventListener('click', () => {
+        document.querySelectorAll('.arch-file-cb').forEach((cb) => { cb.checked = true; });
+      });
+      document.getElementById('btn-arch-clear-all').addEventListener('click', () => {
+        document.querySelectorAll('.arch-file-cb').forEach((cb) => { cb.checked = false; });
+      });
+      document.getElementById('archive-file-search').addEventListener('input', (ev) => {
+        state.archiveSearch = ev.target.value.trim().toLowerCase();
+        renderArchiveFiles();
+      });
+
+      document.getElementById('analyzer-form').addEventListener('submit', (ev) => {
+        ev.preventDefault();
+        runAnalyzerPreview(document.getElementById('btn-run-analyzer'));
+      });
+      document.getElementById('btn-close-drawer').addEventListener('click', () => {
+        state.selectedAnalyzedIdx = null;
+        document.getElementById('analyzer-feature-drawer').hidden = true;
+        renderAnalyzerTable();
+      });
+
+      document.getElementById('form-rename').addEventListener('submit', async (ev) => {
+        ev.preventDefault();
+        const newName = document.getElementById('rename-input').value.trim();
+        if (!newName || !state.renameTaskId) return;
+        try {
+          await apiCall(`/api/v1/tasks/${state.renameTaskId}`, {
+            method: 'PATCH',
+            body: JSON.stringify({ name: newName }),
+          });
+          document.getElementById('modal-rename').close();
+          showToast('Задача переименована', 'ok');
+          await loadOverviewAndTasks();
+        } catch (e) {
+          showToast(`Ошибка переименования: ${e.message}`, 'err');
+        }
+      });
+
+      document.getElementById('form-delete').addEventListener('submit', async (ev) => {
+        ev.preventDefault();
+        if (!state.deleteTaskId) return;
+        const delFile = document.getElementById('delete-archive-cb').checked;
+        try {
+          await apiCall(`/api/v1/tasks/${state.deleteTaskId}?delete_archive_file=${delFile}`, {
+            method: 'DELETE',
+          });
+          document.getElementById('modal-delete').close();
+          showToast('Задача удалена', 'ok');
+          await loadOverviewAndTasks();
+        } catch (e) {
+          showToast(`Ошибка удаления: ${e.message}`, 'err');
+        }
+      });
+
+      await refreshAll({ silent: true });
       connectWebSocket();
     });
   </script>

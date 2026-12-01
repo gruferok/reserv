@@ -171,7 +171,7 @@ def columnar_split_forward(data: bytes) -> Tuple[bytes, bytes]:
     if len(lines) < 4:
         return data, b""
 
-    # Проверяем разделитель (',' | '\t' | ';')
+    # Проверяем разделитель (',' | '\t' | ';' | '|')
     best_delim = None
     expected_delim_count = 0
     for cand in (b",", b"\t", b";", b"|"):
@@ -213,53 +213,95 @@ def columnar_split_forward(data: bytes) -> Tuple[bytes, bytes]:
 
     num_fields = expected_delim_count + 1
     columns: List[List[bytes]] = [[] for _ in range(num_fields)]
-    line_endings: List[bytes] = []
-    skeleton_flags = bytearray()  # 0 = regular split row, 1 = raw literal row
+    line_codes = bytearray()  # 0=\n, 1=\r\n, 2="", 3=raw fallback
     raw_fallback_rows: List[bytes] = []
+    regular_count = 0
 
     for ln in lines:
         if ln.endswith(b"\r\n"):
-            body, ending = ln[:-2], b"\r\n"
+            body, ecode = ln[:-2], 1
         elif ln.endswith(b"\n"):
-            body, ending = ln[:-1], b"\n"
+            body, ecode = ln[:-1], 0
         else:
-            body, ending = ln, b""
+            body, ecode = ln, 2
 
         parts = body.split(best_delim)
         if len(parts) == num_fields and all(b"\x00" not in p for p in parts):
-            skeleton_flags.append(0)
-            line_endings.append(ending)
+            line_codes.append(ecode)
+            regular_count += 1
             for c_idx, part in enumerate(parts):
                 columns[c_idx].append(part)
         else:
-            skeleton_flags.append(1)
+            line_codes.append(3)
             raw_fallback_rows.append(ln)
 
-    if len(line_endings) < 2:
+    if regular_count < 2:
         return data, b""
 
     col_blobs = [b"\x00".join(col) for col in columns]
-    payload_obj = {
-        "cols": [blob.decode("latin1") for blob in col_blobs],
-        "endings": [e.decode("latin1") for e in line_endings],
-        "raw_rows": [r.decode("latin1") for r in raw_fallback_rows],
-    }
-    packed_payload = json.dumps(payload_obj, separators=(",", ":")).encode("utf-8")
-    aux_meta = json.dumps(
-        {
-            "mode": "delim",
-            "delim": best_delim.decode("latin1"),
-            "num_fields": num_fields,
-            "flags": list(skeleton_flags),
-        },
-        separators=(",", ":"),
-    ).encode("utf-8")
+    packed_payload = b"".join(col_blobs) + b"".join(raw_fallback_rows)
+    header = struct.pack(
+        "<4sBIIII",
+        b"CS01",
+        best_delim[0],
+        num_fields,
+        len(lines),
+        regular_count,
+        len(raw_fallback_rows),
+    )
+    lengths_blob = struct.pack(
+        f"<{num_fields}I{len(raw_fallback_rows)}I",
+        *(len(b) for b in col_blobs),
+        *(len(r) for r in raw_fallback_rows),
+    )
+    aux_meta = b"CS01" + zstd.ZstdCompressor(level=19).compress(
+        header + lengths_blob + bytes(line_codes)
+    )
     return packed_payload, aux_meta
 
 
 def columnar_split_inverse(data: bytes, aux: bytes) -> bytes:
     if not aux:
         return data
+    if aux.startswith(b"CS01"):
+        raw_meta = zstd.ZstdDecompressor().decompress(aux[4:])
+        magic, delim_b, num_fields, num_lines, reg_count, raw_count = struct.unpack_from("<4sBIIII", raw_meta, 0)
+        if magic != b"CS01":
+            raise ValueError("Поврежден заголовок ColumnarSplit CS01")
+        offset = 21
+        col_lens = struct.unpack_from(f"<{num_fields}I", raw_meta, offset)
+        offset += 4 * num_fields
+        raw_lens = struct.unpack_from(f"<{raw_count}I", raw_meta, offset) if raw_count else ()
+        offset += 4 * raw_count
+        line_codes = raw_meta[offset : offset + num_lines]
+
+        delim = bytes([delim_b])
+        pos = 0
+        cols: List[List[bytes]] = []
+        for clen in col_lens:
+            blob = data[pos : pos + clen]
+            pos += clen
+            cols.append(blob.split(b"\x00") if reg_count > 0 else [])
+
+        raw_rows: List[bytes] = []
+        for rlen in raw_lens:
+            raw_rows.append(data[pos : pos + rlen])
+            pos += rlen
+
+        endings = (b"\n", b"\r\n", b"")
+        out = bytearray()
+        reg_idx = 0
+        raw_idx = 0
+        for code in line_codes:
+            if code != 3:
+                out.extend(delim.join(cols[c][reg_idx] for c in range(num_fields)))
+                out.extend(endings[code])
+                reg_idx += 1
+            else:
+                out.extend(raw_rows[raw_idx])
+                raw_idx += 1
+        return bytes(out)
+
     meta = json.loads(aux.decode("utf-8"))
     mode = meta.get("mode")
     if mode == "ndjson":
@@ -386,24 +428,34 @@ def bcj2_four_stream_inverse(main_data: bytes, aux: bytes) -> bytes:
 # ============================================================================
 # 5. Zero-Run Suppression (RLE для длинных серий 0x00 в БД и образах дисков)
 # ============================================================================
+_ZERO64 = b"\x00" * 64
+
+
 def zero_run_forward(data: bytes) -> Tuple[bytes, bytes]:
     if data.count(0) < 64:
         return data, b""
     out = bytearray()
     i = 0
     n = len(data)
+    find = data.find
+    pack = struct.pack
     while i < n:
-        b = data[i]
-        if b == 0:
-            run = 1
-            while i + run < n and data[i + run] == 0 and run < 65535:
-                run += 1
-            out.append(0)
-            out.extend(struct.pack("<H", run))
-            i += run
-        else:
-            out.append(b)
-            i += 1
+        z = find(b"\x00", i)
+        if z == -1:
+            out.extend(data[i:])
+            break
+        if z > i:
+            out.extend(data[i:z])
+        limit = min(n, z + 65535)
+        end = z + 1
+        while end + 64 <= limit and data[end : end + 64] == _ZERO64:
+            end += 64
+        while end < limit and data[end] == 0:
+            end += 1
+        run = end - z
+        out.append(0)
+        out.extend(pack("<H", run))
+        i = end
     if len(out) >= len(data):
         return data, b""
     return bytes(out), b"\x01"
@@ -503,42 +555,60 @@ def png_unfilter_ycgco_forward(data: bytes) -> Tuple[bytes, bytes]:
             ftype = raw_scanlines[row_start]
             filter_bytes[y] = ftype
             cur_in = raw_scanlines[row_start + 1 : row_start + 1 + stride]
+            dst_off = y * stride
+            if ftype == 0:
+                unfiltered[dst_off : dst_off + stride] = cur_in
+                prev_row = cur_in
+                continue
             cur_out = bytearray(stride)
-            for x in range(stride):
-                a = cur_out[x - bpp] if x >= bpp else 0
-                b = prev_row[x]
-                c = prev_row[x - bpp] if x >= bpp else 0
-                val = cur_in[x]
-                if ftype == 0:
-                    recon = val
-                elif ftype == 1:
-                    recon = (val + a) & 0xFF
-                elif ftype == 2:
-                    recon = (val + b) & 0xFF
-                elif ftype == 3:
-                    recon = (val + ((a + b) >> 1)) & 0xFF
-                elif ftype == 4:
-                    recon = (val + _paeth_predictor(a, b, c)) & 0xFF
-                else:
-                    return data, b""
-                cur_out[x] = recon
-            unfiltered[y * stride : (y + 1) * stride] = cur_out
+            if ftype == 1:
+                for x in range(stride):
+                    a = cur_out[x - bpp] if x >= bpp else 0
+                    cur_out[x] = (cur_in[x] + a) & 0xFF
+            elif ftype == 2:
+                for x in range(stride):
+                    cur_out[x] = (cur_in[x] + prev_row[x]) & 0xFF
+            elif ftype == 3:
+                for x in range(stride):
+                    a = cur_out[x - bpp] if x >= bpp else 0
+                    cur_out[x] = (cur_in[x] + ((a + prev_row[x]) >> 1)) & 0xFF
+            elif ftype == 4:
+                for x in range(stride):
+                    a = cur_out[x - bpp] if x >= bpp else 0
+                    b = prev_row[x]
+                    c = prev_row[x - bpp] if x >= bpp else 0
+                    cur_out[x] = (cur_in[x] + _paeth_predictor(a, b, c)) & 0xFF
+            else:
+                return data, b""
+            unfiltered[dst_off : dst_off + stride] = cur_out
             prev_row = cur_out
 
         # Применяем обратимое лифтинг-преобразование YCgCo-R к каналам RGB
         if bpp == 3:
             ycgco_raster = ycgco_r_forward(bytes(unfiltered))
         else:
-            rgb_only = bytearray(width * height * 3)
-            alpha_only = bytearray(width * height)
-            for px in range(width * height):
-                rgb_only[px * 3 : px * 3 + 3] = unfiltered[px * 4 : px * 4 + 3]
-                alpha_only[px] = unfiltered[px * 4 + 3]
-            ycgco_raster = ycgco_r_forward(bytes(rgb_only)) + bytes(alpha_only)
+            total_px = width * height
+            rgb_only = bytearray(total_px * 3)
+            mv = memoryview(unfiltered)
+            rgb_only[0::3] = mv[0::4]
+            rgb_only[1::3] = mv[1::4]
+            rgb_only[2::3] = mv[2::4]
+            alpha_only = bytes(mv[3::4])
+            ycgco_raster = ycgco_r_forward(bytes(rgb_only)) + alpha_only
 
-        # Проверяем канонический zlib re-encode для Reflate рецепта по всем уровням 1..9
+        # Используем бит FLEVEL заголовка zlib для выбора приоритетного порядка уровней 1..9
+        flevel = (compressed_idat[1] >> 6) & 0x03 if len(compressed_idat) >= 2 else 2
+        if flevel == 3:
+            try_order = (9, 8, 7, 6, 5, 4, 3, 2, 1)
+        elif flevel == 0:
+            try_order = (1, 2, 3, 4, 5, 6, 7, 8, 9)
+        elif flevel == 1:
+            try_order = (5, 4, 3, 2, 6, 9, 1, 7, 8)
+        else:
+            try_order = (6, 9, 1, 5, 7, 8, 4, 3, 2)
+
         matched_level = -1
-        for lvl in (6, 9, 1, 5, 7, 8, 4, 3, 2):
+        for lvl in try_order:
             cand = zlib.compress(raw_scanlines, lvl)
             if cand == compressed_idat:
                 matched_level = lvl
@@ -578,9 +648,11 @@ def png_unfilter_ycgco_inverse(ycgco_raster: bytes, aux: bytes) -> bytes:
         rgb_part = ycgco_r_inverse(ycgco_raster[: total_px * 3])
         alpha_part = ycgco_raster[total_px * 3 :]
         unfiltered_ba = bytearray(total_px * 4)
-        for px in range(total_px):
-            unfiltered_ba[px * 4 : px * 4 + 3] = rgb_part[px * 3 : px * 3 + 3]
-            unfiltered_ba[px * 4 + 3] = alpha_part[px]
+        mv_rgb = memoryview(rgb_part)
+        unfiltered_ba[0::4] = mv_rgb[0::3]
+        unfiltered_ba[1::4] = mv_rgb[1::3]
+        unfiltered_ba[2::4] = mv_rgb[2::3]
+        unfiltered_ba[3::4] = alpha_part
         unfiltered = bytes(unfiltered_ba)
 
     if recipe["zlib_level"] == -1:

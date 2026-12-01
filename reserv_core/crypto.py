@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import hmac
 import os
 import struct
 from dataclasses import dataclass
@@ -88,6 +89,9 @@ def create_key_hierarchy(
     Если `password` не задан или `cipher_id == CIPHER_NONE`, используется открытый режим (`CIPHER_NONE`),
     при этом `k_chunk_mac` инициализируется детерминированным ключом домена для FastCDC-дедупликации.
     """
+    if cipher_id not in (CIPHER_NONE, CIPHER_XCHACHA20_POLY1305, CIPHER_AES256_GCM):
+        raise ValueError(f"Неподдерживаемый алгоритм шифрования (cipher_id={cipher_id})")
+
     if not password or cipher_id == CIPHER_NONE:
         zero_mk = b"\x00" * 32
         return KeyHierarchy(
@@ -143,6 +147,8 @@ def unlock_key_hierarchy(
     wrapped_master_key: bytes,
     password: Optional[str] = None,
 ) -> KeyHierarchy:
+    if cipher_id not in (CIPHER_NONE, CIPHER_XCHACHA20_POLY1305, CIPHER_AES256_GCM):
+        raise ValueError(f"Неподдерживаемый алгоритм шифрования в заголовке (cipher_id={cipher_id})")
     if cipher_id == CIPHER_NONE or kdf_id == KDF_NONE:
         zero_mk = b"\x00" * 32
         return KeyHierarchy(
@@ -211,11 +217,14 @@ def encrypt_frame_payload(
         ct_and_tag = AESGCM(k_data).encrypt(nonce12, plaintext, aad_34)
         return ct_and_tag[:-16], nonce24, ct_and_tag[-16:]
 
-    # CIPHER_XCHACHA20_POLY1305: используются все 24 байта (192-битный Nonce)
-    nonce24 = struct.pack("<Q", frame_id) + os.urandom(16)
-    subkey = _hchacha20_subkey(k_data, nonce24[:16])
-    ct_and_tag = ChaCha20Poly1305(subkey).encrypt(nonce24[16:24] + b"\x00\x00\x00\x00", plaintext, aad_34)
-    return ct_and_tag[:-16], nonce24, ct_and_tag[-16:]
+    if cipher_id == CIPHER_XCHACHA20_POLY1305:
+        # CIPHER_XCHACHA20_POLY1305: используются все 24 байта (192-битный Nonce)
+        nonce24 = struct.pack("<Q", frame_id) + os.urandom(16)
+        subkey = _hchacha20_subkey(k_data, nonce24[:16])
+        ct_and_tag = ChaCha20Poly1305(subkey).encrypt(nonce24[16:24] + b"\x00\x00\x00\x00", plaintext, aad_34)
+        return ct_and_tag[:-16], nonce24, ct_and_tag[-16:]
+
+    raise ValueError(f"Неподдерживаемый алгоритм шифрования (cipher_id={cipher_id})")
 
 
 def decrypt_frame_payload(
@@ -231,9 +240,12 @@ def decrypt_frame_payload(
 
     if cipher_id == CIPHER_NONE:
         expected_mac16 = blake3.blake3(aad_34 + ciphertext).digest()[:16]
-        if expected_mac16 != tag_16:
+        if not hmac.compare_digest(expected_mac16, tag_16):
             raise ValueError("Повреждены данные незашифрованного фрейма (BLAKE3-MAC mismatch)!")
         return ciphertext
+
+    if cipher_id not in (CIPHER_AES256_GCM, CIPHER_XCHACHA20_POLY1305):
+        raise ValueError(f"Неподдерживаемый алгоритм шифрования (cipher_id={cipher_id})")
 
     try:
         if cipher_id == CIPHER_AES256_GCM:
