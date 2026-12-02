@@ -161,11 +161,14 @@ def _ensure_unique_archive_path(path: str, exclude_task_id: Optional[str] = None
             )
 
 
+_bootstrap_lock = threading.Lock()
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     global demo_paths
     if not os.environ.get("SKIP_BOOTSTRAP"):
-        demo_paths = ensure_demo_workspace(WORKSPACE_DATA_DIR, storage)
+        demo_paths = await asyncio.to_thread(ensure_demo_workspace, WORKSPACE_DATA_DIR, storage)
         asyncio.create_task(asyncio.to_thread(_bootstrap_initial_demo_runs))
     yield
     for sess in list(live_sessions.values()):
@@ -235,51 +238,50 @@ def _bootstrap_initial_demo_runs() -> None:
     if os.environ.get("SKIP_BOOTSTRAP"):
         return
 
-    # Создаем воркспейс только если его нет или он пуст
-    demo_paths = ensure_demo_workspace(WORKSPACE_DATA_DIR, storage)
-
-    tasks = storage.list_tasks()
-    for t in tasks:
-        # Пропускаем тяжелые операции при старте если архив уже есть
-        if t["task_mode"] == "ONE_SHOT_MAX" and not t["archive_exists"]:
-            try:
-                coord = OneShotBackupCoordinator(
-                    solid_frame_size_mb=t.get("solid_block_size_mb", 16),
-                    enable_reflate=True,
-                    enable_dedup=True,
-                )
-                stats = coord.create_backup(
-                    source_paths=t["source_paths"],
-                    output_archive_path=t["output_archive_path"],
-                    password=storage.get_internal_password(t["id"]),
-                    fast_kdf=True,
-                )
-                storage.update_task(
-                    t["id"],
-                    {"status": "COMPLETED", "last_stats": stats.to_dict()},
-                )
-                dom_chain = (
-                    max(stats.chain_distribution.items(), key=lambda kv: kv[1])[0]
-                    if stats.chain_distribution
-                    else "CHAIN_01"
-                )
-                storage.record_task_run(
-                    task_id=t["id"],
-                    uncompressed_bytes=stats.uncompressed_bytes,
-                    compressed_bytes=stats.compressed_bytes,
-                    compression_ratio=stats.compression_ratio,
-                    files_processed=stats.total_files,
-                    dominant_chain_id=dom_chain,
-                    status="COMPLETED",
-                    details=stats.to_dict(),
-                )
-            except Exception:
-                pass
-        elif t["task_mode"] == "LIVE_CONTINUOUS":
-            try:
-                storage.update_task(t["id"], {"status": "PAUSED"})
-            except Exception:
-                pass
+    with _bootstrap_lock:
+        demo_paths = ensure_demo_workspace(WORKSPACE_DATA_DIR, storage)
+        tasks = storage.list_tasks()
+        for t in tasks:
+            # Пропускаем тяжелые операции при старте если архив уже есть
+            if t["task_mode"] == "ONE_SHOT_MAX" and not t["archive_exists"]:
+                try:
+                    coord = OneShotBackupCoordinator(
+                        solid_frame_size_mb=t.get("solid_block_size_mb", 16),
+                        enable_reflate=True,
+                        enable_dedup=True,
+                    )
+                    stats = coord.create_backup(
+                        source_paths=t["source_paths"],
+                        output_archive_path=t["output_archive_path"],
+                        password=storage.get_internal_password(t["id"]),
+                        fast_kdf=True,
+                    )
+                    storage.update_task(
+                        t["id"],
+                        {"status": "COMPLETED", "last_stats": stats.to_dict()},
+                    )
+                    dom_chain = (
+                        max(stats.chain_distribution.items(), key=lambda kv: kv[1])[0]
+                        if stats.chain_distribution
+                        else "CHAIN_01"
+                    )
+                    storage.record_task_run(
+                        task_id=t["id"],
+                        uncompressed_bytes=stats.uncompressed_bytes,
+                        compressed_bytes=stats.compressed_bytes,
+                        compression_ratio=stats.compression_ratio,
+                        files_processed=stats.total_files,
+                        dominant_chain_id=dom_chain,
+                        status="COMPLETED",
+                        details=stats.to_dict(),
+                    )
+                except Exception:
+                    pass
+            elif t["task_mode"] == "LIVE_CONTINUOUS" and t["status"] == "IDLE":
+                try:
+                    storage.update_task(t["id"], {"status": "PAUSED"})
+                except Exception:
+                    pass
 
 
 app.add_middleware(
@@ -364,11 +366,10 @@ async def serve_ui() -> Any:
     return HTMLResponse("<h1>RESERV Engine API is running</h1>")
 
 
-@app.get("/api/v1/system/overview")
-async def get_system_overview() -> Dict[str, Any]:
+def _collect_system_overview_sync() -> Dict[str, Any]:
     global demo_paths
-    if not demo_paths and not os.environ.get("SKIP_BOOTSTRAP"):
-        demo_paths = await asyncio.to_thread(ensure_demo_workspace, WORKSPACE_DATA_DIR, storage)
+    if not os.environ.get("SKIP_BOOTSTRAP"):
+        demo_paths = ensure_demo_workspace(WORKSPACE_DATA_DIR, storage)
     tasks = storage.list_tasks()
     gov = global_governor.evaluate()
     return {
@@ -381,16 +382,39 @@ async def get_system_overview() -> Dict[str, Any]:
     }
 
 
+@app.get("/api/v1/system/overview")
+async def get_system_overview() -> Dict[str, Any]:
+    return await asyncio.to_thread(_collect_system_overview_sync)
+
+
+def _list_tasks_sync(include_live_status: bool = False) -> List[Dict[str, Any]]:
+    global demo_paths
+    if not demo_paths and not os.environ.get("SKIP_BOOTSTRAP"):
+        demo_paths = ensure_demo_workspace(WORKSPACE_DATA_DIR, storage)
+    tasks = storage.list_tasks()
+    if include_live_status:
+        for t in tasks:
+            if t["task_mode"] == "LIVE_CONTINUOUS":
+                sess = _get_or_create_live_session(t)
+                t["live_status"] = sess.get_status()
+    else:
+        gov_dict: Optional[Dict[str, Any]] = None
+        for t in tasks:
+            if t["task_mode"] == "LIVE_CONTINUOUS":
+                sess = live_sessions.get(t["id"])
+                if sess is not None:
+                    if gov_dict is None:
+                        gov_dict = global_governor.evaluate().to_dict()
+                    t["live_status"] = sess.get_summary(governor_dict=gov_dict)
+    return tasks
+
+
 # ============================================================================
 # 1. Управление задачами (CRUD + Запуск / Пауза)
 # ============================================================================
 @app.get("/api/v1/tasks")
-async def list_tasks() -> Dict[str, Any]:
-    tasks = storage.list_tasks()
-    for t in tasks:
-        if t["task_mode"] == "LIVE_CONTINUOUS":
-            sess = _get_or_create_live_session(t)
-            t["live_status"] = sess.get_status()
+async def list_tasks(include_live_status: bool = Query(False)) -> Dict[str, Any]:
+    tasks = await asyncio.to_thread(_list_tasks_sync, include_live_status)
     return {"tasks": tasks}
 
 
@@ -593,13 +617,15 @@ async def get_task_runs(task_id: str, limit: int = Query(25, ge=1, le=200)) -> D
 # 2. Живое сжатие (Вариант 2): Очередь Cold-First, пошаговое сжатие и мутации ФС
 # ============================================================================
 @app.get("/api/v1/tasks/{task_id}/cold-queue")
-async def get_task_cold_queue(task_id: str) -> Dict[str, Any]:
-    task = storage.get_task(task_id)
+async def get_task_cold_queue(task_id: str, rescan: bool = Query(True)) -> Dict[str, Any]:
+    task = await asyncio.to_thread(storage.get_task, task_id)
     if not task:
         raise HTTPException(status_code=404, detail="Задача не найдена")
-    sess = _get_or_create_live_session(task)
-    await asyncio.to_thread(sess.rescan_filesystem)
-    return sess.get_status()
+    already_exists = task_id in live_sessions
+    sess = await asyncio.to_thread(_get_or_create_live_session, task)
+    if rescan and already_exists:
+        await asyncio.to_thread(sess.rescan_filesystem)
+    return await asyncio.to_thread(sess.get_status)
 
 
 @app.post("/api/v1/tasks/{task_id}/step-coldest")
@@ -712,27 +738,28 @@ async def simulate_filesystem_mutation(
 # ============================================================================
 @app.get("/api/v1/telemetry/governor")
 async def get_governor_telemetry() -> Dict[str, Any]:
-    return global_governor.evaluate().to_dict()
+    tel = await asyncio.to_thread(global_governor.evaluate)
+    return tel.to_dict()
 
 
 @app.post("/api/v1/telemetry/activity")
 async def report_user_activity(req: ActivityReportRequest) -> Dict[str, Any]:
-    tel = global_governor.notify_user_activity(source=req.source)
+    tel = await asyncio.to_thread(global_governor.notify_user_activity, source=req.source)
     return tel.to_dict()
 
 
 @app.post("/api/v1/telemetry/governor/simulate")
 async def simulate_governor_state(req: GovernorSimulateRequest) -> Dict[str, Any]:
     if req.clear_simulation:
-        tel = global_governor.set_simulation_metrics(cpu_pct=None, idle_sec=None)
+        tel = await asyncio.to_thread(global_governor.set_simulation_metrics, cpu_pct=None, idle_sec=None)
         return tel.to_dict()
     if req.trigger_user_activity:
-        tel = global_governor.notify_user_activity(source="manual_test")
+        tel = await asyncio.to_thread(global_governor.notify_user_activity, source="manual_test")
         return tel.to_dict()
     if req.reset_to_eligible:
-        tel = global_governor.set_simulation_metrics(cpu_pct=18.5, idle_sec=960.0)
+        tel = await asyncio.to_thread(global_governor.set_simulation_metrics, cpu_pct=18.5, idle_sec=960.0)
         return tel.to_dict()
-    tel = global_governor.set_simulation_metrics(cpu_pct=req.cpu_pct, idle_sec=req.idle_sec)
+    tel = await asyncio.to_thread(global_governor.set_simulation_metrics, cpu_pct=req.cpu_pct, idle_sec=req.idle_sec)
     return tel.to_dict()
 
 
@@ -895,9 +922,10 @@ async def websocket_telemetry(ws: WebSocket) -> None:
     ws_clients.append(ws)
     try:
         while True:
-            gov = global_governor.evaluate().to_dict()
+            gov = await asyncio.to_thread(lambda: global_governor.evaluate().to_dict())
             live_summaries = {
-                tid: sess.get_status() for tid, sess in list(live_sessions.items())
+                tid: sess.get_summary(governor_dict=gov)
+                for tid, sess in list(live_sessions.items())
             }
             await ws.send_json(
                 {
@@ -912,7 +940,7 @@ async def websocket_telemetry(ws: WebSocket) -> None:
                 msg = await asyncio.wait_for(ws.receive_json(), timeout=1.0)
                 if isinstance(msg, dict) and msg.get("type") == "user_activity":
                     src = str(msg.get("source") or "browser_ui").strip()[:64] or "browser_ui"
-                    global_governor.notify_user_activity(source=src)
+                    await asyncio.to_thread(global_governor.notify_user_activity, source=src)
             except asyncio.TimeoutError:
                 pass
     except WebSocketDisconnect:

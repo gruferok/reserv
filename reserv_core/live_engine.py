@@ -700,53 +700,56 @@ class ColdFirstPriorityQueue:
                             base_prefix = f"{raw_prefix}_{dup_dir_idx}"
                             dup_dir_idx += 1
                         used_base_prefixes.add(base_prefix)
-                    for root, dirs, files in os.walk(real_src, topdown=True, followlinks=False):
-                        real_root = os.path.realpath(root)
-                        if real_root in excluded:
-                            dirs[:] = []
-                            continue
-                        try:
-                            rel_dir = os.path.relpath(real_root, real_src).replace("\\", "/")
-                        except ValueError:
-                            rel_dir = os.path.relpath(root, real_src).replace("\\", "/")
-                        if rel_dir == ".":
-                            rel_dir = base_prefix
-                        elif base_prefix:
-                            rel_dir = f"{base_prefix}/{rel_dir}"
-                        rel_dir = rel_dir.strip("/")
-                        seen_rel_dirs.add(rel_dir)
+                    from collections import deque
 
-                        dnode = self.get_or_create_dir(real_root, rel_dir)
-                        dirs.sort()
-                        files.sort()
-                        for fn in files:
-                            full_p = os.path.join(real_root, fn)
-                            real_fp = os.path.realpath(full_p)
-                            if real_fp in excluded or real_fp.endswith(".rsvx") or real_fp.endswith(".rsvx.part"):
-                                continue
-                            if os.path.islink(full_p) or not os.path.isfile(real_fp):
-                                continue
+                    dir_stack = deque([(real_src, base_prefix)])
+                    while dir_stack:
+                        cur_root, cur_rel = dir_stack.popleft()
+                        real_root = os.path.realpath(cur_root)
+                        if real_root in excluded:
+                            continue
+                        norm_rel_dir = cur_rel.strip("/")
+                        seen_rel_dirs.add(norm_rel_dir)
+
+                        dnode = self.get_or_create_dir(real_root, norm_rel_dir)
+                        try:
+                            with os.scandir(real_root) as it:
+                                entries = sorted(it, key=lambda e: e.name)
+                        except OSError:
+                            continue
+
+                        for entry in entries:
+                            fn = entry.name
                             try:
-                                st = os.stat(real_fp)
+                                if entry.is_dir(follow_symlinks=False):
+                                    child_rel = f"{norm_rel_dir}/{fn}".strip("/") if norm_rel_dir else fn
+                                    dir_stack.append((entry.path, child_rel))
+                                elif entry.is_file(follow_symlinks=False):
+                                    if fn.endswith(".rsvx") or fn.endswith(".rsvx.part"):
+                                        continue
+                                    real_fp = os.path.join(real_root, fn)
+                                    if excluded and os.path.realpath(real_fp) in excluded:
+                                        continue
+                                    st = entry.stat(follow_symlinks=False)
+                                    rel_fp = f"{norm_rel_dir}/{fn}".strip("/") if norm_rel_dir else fn
+                                    seen_rel_files.add(rel_fp)
+                                    self.deleted_tombstones.discard(rel_fp)
+
+                                    prev_comp = dnode.compressed_files.get(rel_fp)
+                                    if (
+                                        prev_comp is None
+                                        or prev_comp[0] != st.st_size
+                                        or prev_comp[1] != st.st_mtime_ns
+                                    ):
+                                        dnode.dirty_files[rel_fp] = DirtyFileRecord(
+                                            abs_path=real_fp,
+                                            rel_path=rel_fp,
+                                            size=st.st_size,
+                                            mtime_ns=st.st_mtime_ns,
+                                        )
+                                        discovered_dirty += 1
                             except OSError:
                                 continue
-                            rel_fp = f"{rel_dir}/{fn}".strip("/") if rel_dir else fn
-                            seen_rel_files.add(rel_fp)
-                            self.deleted_tombstones.discard(rel_fp)
-
-                            prev_comp = dnode.compressed_files.get(rel_fp)
-                            if (
-                                prev_comp is None
-                                or prev_comp[0] != st.st_size
-                                or prev_comp[1] != st.st_mtime_ns
-                            ):
-                                dnode.dirty_files[rel_fp] = DirtyFileRecord(
-                                    abs_path=real_fp,
-                                    rel_path=rel_fp,
-                                    size=st.st_size,
-                                    mtime_ns=st.st_mtime_ns,
-                                )
-                                discovered_dirty += 1
                         dnode.recompute_own_mtime()
                         self._push_or_update_node(dnode)
 
@@ -1128,6 +1131,33 @@ class LiveCompressionSession:
         if self._thread and self._thread.is_alive():
             self._thread.join(timeout=timeout_sec)
         return not (self._thread and self._thread.is_alive())
+
+    def get_summary(self, governor_dict: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """Облегченный снимок статуса без пересборки массива cold_queue и повторного опроса ОС."""
+        gov_dict = governor_dict if governor_dict is not None else self.governor.evaluate().to_dict()
+        with self.queue._lock:
+            nodes = list(self.queue.nodes_by_id.values())
+            dirty_count = sum(1 for n in nodes if n.dirty_count > 0)
+            total_dirs = len(nodes)
+            clean_count = total_dirs - dirty_count
+            coldest = self.queue.peek_coldest()
+            next_coldest_dir = (coldest.rel_path or "/") if coldest is not None else None
+            tombstones_count = len(self.queue.deleted_tombstones)
+        return {
+            "task_id": self.task_id,
+            "source_paths": self.source_paths,
+            "output_archive_path": self.output_archive_path,
+            "governor": gov_dict,
+            "current_compressing_dir": self.current_compressing_dir,
+            "batches_completed": self.batches_completed,
+            "total_directories": total_dirs,
+            "dirty_directories_count": dirty_count,
+            "clean_directories_count": clean_count,
+            "deleted_tombstones_count": tombstones_count,
+            "next_coldest_dir": next_coldest_dir,
+            "last_backup_stats": self.last_backup_stats.to_dict() if self.last_backup_stats else None,
+            "last_sync_ts": self.last_sync_ts,
+        }
 
     def get_status(self) -> Dict[str, Any]:
         gov = self.governor.evaluate()

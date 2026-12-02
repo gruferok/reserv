@@ -13,6 +13,7 @@ import json
 import math
 import os
 import sqlite3
+import stat as stat_mod
 import struct
 import tarfile
 import threading
@@ -20,7 +21,10 @@ import time
 import uuid
 import zlib
 import zipfile
-from typing import Any, Dict, Iterator, List, Optional
+from typing import Any, Dict, Iterator, List, Optional, Tuple
+
+_DEMO_WORKSPACE_LOCK = threading.Lock()
+_DEMO_INITIALIZED_CACHE: Dict[Tuple[str, str], Dict[str, str]] = {}
 
 
 class TaskStorage:
@@ -345,8 +349,14 @@ class TaskStorage:
         stats_raw = d.pop("last_stats_json", None)
         d["last_stats"] = json.loads(stats_raw) if stats_raw else None
         arch_p = d["output_archive_path"]
-        d["archive_exists"] = os.path.isfile(arch_p)
-        d["archive_size_bytes"] = os.path.getsize(arch_p) if os.path.isfile(arch_p) else 0
+        try:
+            st = os.stat(arch_p)
+            is_file = stat_mod.S_ISREG(st.st_mode)
+            d["archive_exists"] = is_file
+            d["archive_size_bytes"] = st.st_size if is_file else 0
+        except OSError:
+            d["archive_exists"] = False
+            d["archive_size_bytes"] = 0
         return d
 
 
@@ -400,211 +410,230 @@ def _make_valid_stereo_wav(num_samples: int = 4096) -> bytes:
 
 def ensure_demo_workspace(base_dir: str, storage: TaskStorage) -> Dict[str, str]:
     """
-    Создает два полноценных полигона данных в `workspace_data/`, если база задач пуста:
-    1. `workspace_data/heterogeneous_corpus`: файлы всех основных классов данных:
-       - естественный текст RU/EN (.md, .txt),
-       - исходный код (.py, .rs, .ts),
-       - таблицы и логи (.csv, .ndjson),
-       - изображения PNG (`CHAIN_07`),
-       - стерео-аудио WAV PCM16 (`CHAIN_08`),
-       - x86-64 ELF бинарный модуль (`CHAIN_04`),
-       - база данных SQLite / структурированный массив (`CHAIN_09`),
-       - вложенные архивы `.zip`, `.docx` и `.tar.gz` (`CHAIN_10` Reflate).
-    2. `workspace_data/live_20_folders_hierarchy`: 20 корневых папок (`folder_01_archive_2025` .. `folder_20_active_hot`),
-       в каждой из которых находятся вложенные подпапки (`docs`, `data`, `logs`) и файлы с реальными
-       временными метками `mtime` от 180 дней назад (самые холодные) до 2 минут назад (самые горячие).
+    Создает два полноценных полигона данных в `workspace_data/`, если маркер или база задач отсутствуют.
+    При повторных вызовах (включая нажатие «Обновить») выполняется за O(1) без повторного обхода ~170 путей на диске.
     """
-    os.makedirs(base_dir, exist_ok=True)
-    corpus_dir = os.path.join(base_dir, "heterogeneous_corpus")
-    live_root_dir = os.path.join(base_dir, "live_20_folders_hierarchy")
-    archives_dir = os.path.join(base_dir, "archives")
-    restored_dir = os.path.join(base_dir, "restored_output")
+    abs_base = os.path.abspath(base_dir)
+    corpus_dir = os.path.join(abs_base, "heterogeneous_corpus")
+    live_root_dir = os.path.join(abs_base, "live_20_folders_hierarchy")
+    archives_dir = os.path.join(abs_base, "archives")
+    restored_dir = os.path.join(abs_base, "restored_output")
+    marker_path = os.path.join(abs_base, ".demo_workspace_ready")
+    cache_key = (abs_base, os.path.abspath(storage.db_path))
 
-    os.makedirs(corpus_dir, exist_ok=True)
-    os.makedirs(live_root_dir, exist_ok=True)
-    os.makedirs(archives_dir, exist_ok=True)
-    os.makedirs(restored_dir, exist_ok=True)
+    # Быстрый путь без блокировки при уже проинициализированном воркспейсе
+    cached = _DEMO_INITIALIZED_CACHE.get(cache_key)
+    if (
+        cached is not None
+        and os.path.isfile(marker_path)
+        and os.path.isdir(corpus_dir)
+        and os.path.isdir(live_root_dir)
+        and os.path.isdir(archives_dir)
+        and os.path.isdir(restored_dir)
+    ):
+        return dict(cached)
 
-    # 1. Наполняем гетерогенный корпус (Вариант задачи 1)
-    os.makedirs(os.path.join(corpus_dir, "docs"), exist_ok=True)
-    os.makedirs(os.path.join(corpus_dir, "src"), exist_ok=True)
-    os.makedirs(os.path.join(corpus_dir, "tables"), exist_ok=True)
-    os.makedirs(os.path.join(corpus_dir, "media"), exist_ok=True)
-    os.makedirs(os.path.join(corpus_dir, "binaries"), exist_ok=True)
-    os.makedirs(os.path.join(corpus_dir, "containers"), exist_ok=True)
+    with _DEMO_WORKSPACE_LOCK:
+        cached = _DEMO_INITIALIZED_CACHE.get(cache_key)
+        if (
+            cached is not None
+            and os.path.isfile(marker_path)
+            and os.path.isdir(corpus_dir)
+            and os.path.isdir(live_root_dir)
+            and os.path.isdir(archives_dir)
+            and os.path.isdir(restored_dir)
+        ):
+            return dict(cached)
 
-    txt_path = os.path.join(corpus_dir, "docs", "architecture_specification_ru_en.md")
-    if not os.path.exists(txt_path):
-        with open(txt_path, "w", encoding="utf-8") as f:
-            f.write(
-                (
-                    "# Архитектура интеллектуального архиватора RESERV\n"
-                    "Система резервного копирования анализирует энтропию Шеннона H0, условную марковскую "
-                    "энтропию H1 и выбирает оптимальную цепочку сжатия без потерь (strict lossless).\n"
-                    "The RESERV engine guarantees bit-exact restoration verified by 256-bit BLAKE3 hashes.\n\n"
-                )
-                * 120
-            )
+        os.makedirs(abs_base, exist_ok=True)
+        os.makedirs(corpus_dir, exist_ok=True)
+        os.makedirs(live_root_dir, exist_ok=True)
+        os.makedirs(archives_dir, exist_ok=True)
+        os.makedirs(restored_dir, exist_ok=True)
 
-    code_path = os.path.join(corpus_dir, "src", "scheduler_engine.rs")
-    if not os.path.exists(code_path):
-        with open(code_path, "w", encoding="utf-8") as f:
-            f.write(
-                (
-                    "pub struct ColdFirstFolderNode {\n"
-                    "    pub dir_id: u32,\n"
-                    "    pub own_max_mtime_ns: i64,\n"
-                    "    pub subtree_max_mtime_ns: i64,\n"
-                    "    pub dirty_bytes: u64,\n"
-                    "}\n"
-                    "impl ColdFirstFolderNode {\n"
-                    "    pub fn priority_key(&self) -> (i64, i32, i64, u32) {\n"
-                    "        (self.own_max_mtime_ns, -1, -(self.dirty_bytes as i64), self.dir_id)\n"
-                    "    }\n"
-                    "}\n"
-                )
-                * 90
-            )
-
-    csv_path = os.path.join(corpus_dir, "tables", "telemetry_metrics.csv")
-    if not os.path.exists(csv_path):
-        with open(csv_path, "w", encoding="utf-8") as f:
-            f.write("timestamp_utc,host_id,cpu_usage_pct,idle_seconds,chain_id,saved_bytes\n")
-            for i in range(600):
-                f.write(
-                    f"2026-10-17T12:{i % 60:02d}:00Z,node-{(i % 8) + 1:02d},"
-                    f"{14.5 + (i % 20) * 0.8:.2f},{900 + i * 5},CHAIN_{(i % 10) + 1:02d},{65536 + i * 128}\n"
-                )
-
-    ndjson_path = os.path.join(corpus_dir, "tables", "audit_events.ndjson")
-    if not os.path.exists(ndjson_path):
-        with open(ndjson_path, "w", encoding="utf-8") as f:
-            for i in range(300):
-                f.write(
-                    json.dumps(
-                        {
-                            "event_id": i + 1,
-                            "service": "reserv-daemon",
-                            "status": "OK",
-                            "folder": f"folder_{(i % 20) + 1:02d}",
-                            "ratio": round(3.45 + (i % 7) * 0.12, 3),
-                        }
-                    )
-                    + "\n"
-                )
-
-    png_path = os.path.join(corpus_dir, "media", "dashboard_diagram.png")
-    if not os.path.exists(png_path):
-        with open(png_path, "wb") as f:
-            f.write(_make_valid_png(48, 48))
-
-    wav_path = os.path.join(corpus_dir, "media", "notification_chime_stereo.wav")
-    if not os.path.exists(wav_path):
-        with open(wav_path, "wb") as f:
-            f.write(_make_valid_stereo_wav(4096))
-
-    elf_path = os.path.join(corpus_dir, "binaries", "synthetic_x86_64_module.elf")
-    if not os.path.exists(elf_path):
-        elf_buf = bytearray(b"\x7fELF\x02\x01\x01\x00" + b"\x00" * 8 + struct.pack("<HH", 2, 0x3E))
-        for i in range(1200):
-            elf_buf.extend(b"\x55\x48\x89\xE5\xE8")
-            elf_buf.extend(struct.pack("<i", 4096 - i * 5))
-            elf_buf.extend(b"\x0F\x84")
-            elf_buf.extend(struct.pack("<i", 2048 - i * 7))
-        with open(elf_path, "wb") as f:
-            f.write(bytes(elf_buf))
-
-    zip_path = os.path.join(corpus_dir, "containers", "project_bundle.zip")
-    if not os.path.exists(zip_path):
-        with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
-            zf.writestr(
-                "manifest.json",
-                json.dumps({"bundle": "reserv-nested-demo", "version": "1.0.0", "items": list(range(100))}, indent=2),
-            )
-            zf.writestr(
-                "notes/summary.txt",
-                "Вложенный файл внутри ZIP-контейнера, который деконструируется через CHAIN_10 Reflate!\n" * 60,
-            )
-
-    targz_path = os.path.join(corpus_dir, "containers", "logs_snapshot.tar.gz")
-    if not os.path.exists(targz_path):
-        tar_io = io.BytesIO()
-        with tarfile.open(fileobj=tar_io, mode="w") as tf:
-            payload = ("2026-10-17 INFO [reserv-live] Cold-first folder compression completed.\n" * 80).encode("utf-8")
-            ti = tarfile.TarInfo("var/log/reserv_daemon.log")
-            ti.size = len(payload)
-            tf.addfile(ti, io.BytesIO(payload))
-        with open(targz_path, "wb") as f:
-            f.write(gzip.compress(tar_io.getvalue(), compresslevel=6))
-
-    # 2. Наполняем иерархию из 20 папок с вложенными подпапками и разными временами модификации (Вариант задачи 2)
-    now_ts = time.time()
-    for folder_idx in range(1, 21):
-        # Папка #1 менялась ~180 дней назад (самая холодная), папка #20 — ~5 минут назад (самая теплая)
-        days_ago = (21 - folder_idx) * 9.0
-        folder_mtime = now_ts - (days_ago * 86400.0)
-        top_folder_name = f"folder_{folder_idx:02d}_age_{int(days_ago)}d"
-        top_folder_path = os.path.join(live_root_dir, top_folder_name)
-
-        for sub_idx, sub_name in enumerate(("01_reports", "02_datasets", "03_configs"), start=1):
-            sub_path = os.path.join(top_folder_path, sub_name)
-            os.makedirs(sub_path, exist_ok=True)
-            sub_mtime = folder_mtime - (sub_idx * 1800.0)
-
-            f_path = os.path.join(sub_path, f"module_{folder_idx:02d}_{sub_name}.txt")
-            if not os.path.exists(f_path):
-                with open(f_path, "w", encoding="utf-8") as wf:
-                    wf.write(
-                        f"Каталог #{folder_idx:02d} ({top_folder_name}) / Подпапка {sub_name}\n"
-                        f"Возраст последнего изменения: ~{days_ago:.1f} дней назад.\n"
-                        + ("Данные для инкрементального фонового Solid-сжатия по алгоритму Cold-First.\n" * 25)
-                    )
-                os.utime(f_path, (sub_mtime, sub_mtime))
-                os.utime(sub_path, (sub_mtime, sub_mtime))
-
-        top_readme = os.path.join(top_folder_path, f"index_{folder_idx:02d}.md")
-        if not os.path.exists(top_readme):
-            with open(top_readme, "w", encoding="utf-8") as wf:
-                wf.write(
-                    f"# Папка #{folder_idx:02d}: {top_folder_name}\n"
-                    + ("Описание модуля и контрольные суммы сегментов.\n" * 20)
-                )
-            os.utime(top_readme, (folder_mtime, folder_mtime))
-            os.utime(top_folder_path, (folder_mtime, folder_mtime))
-
-    # Регистрируем 2 демонстрационные задачи в SQLite, если список задач пуст
-    existing_tasks = storage.list_tasks()
-    if not existing_tasks:
-        t1 = storage.create_task(
-            name="1. Максимальное сжатие корпуса (Все типы + Вложенные архивы)",
-            task_mode="ONE_SHOT_MAX",
-            source_paths=[corpus_dir],
-            output_archive_path=os.path.join(archives_dir, "heterogeneous_corpus_max.rsvx"),
-            password=None,
-            solid_block_size_mb=16,
+        sentinel_corpus = os.path.join(corpus_dir, "docs", "architecture_specification_ru_en.md")
+        sentinel_live = os.path.join(live_root_dir, "folder_20_age_9d", "index_20.md")
+        disk_already_ready = (
+            os.path.isfile(marker_path)
+            and os.path.isfile(sentinel_corpus)
+            and os.path.isfile(sentinel_live)
         )
-        t2 = storage.create_task(
-            name="2. Живое сжатие: Иерархия из 20 папок и подпапок (Cold-First)",
-            task_mode="LIVE_CONTINUOUS",
-            source_paths=[live_root_dir],
-            output_archive_path=os.path.join(archives_dir, "live_20_folders_cold_first.rsvx"),
-            password=None,
-            solid_block_size_mb=16,
-            cpu_limit_pct=50.0,
-            idle_min_seconds=900,
-        )
-        return {
+
+        if not disk_already_ready:
+            # 1. Наполняем гетерогенный корпус (Вариант задачи 1)
+            for sub in ("docs", "src", "tables", "media", "binaries", "containers"):
+                os.makedirs(os.path.join(corpus_dir, sub), exist_ok=True)
+
+            txt_path = sentinel_corpus
+            if not os.path.exists(txt_path):
+                with open(txt_path, "w", encoding="utf-8") as f:
+                    f.write(
+                        (
+                            "# Архитектура интеллектуального архиватора RESERV\n"
+                            "Система резервного копирования анализирует энтропию Шеннона H0, условную марковскую "
+                            "энтропию H1 и выбирает оптимальную цепочку сжатия без потерь (strict lossless).\n"
+                            "The RESERV engine guarantees bit-exact restoration verified by 256-bit BLAKE3 hashes.\n\n"
+                        )
+                        * 120
+                    )
+
+            code_path = os.path.join(corpus_dir, "src", "scheduler_engine.rs")
+            if not os.path.exists(code_path):
+                with open(code_path, "w", encoding="utf-8") as f:
+                    f.write(
+                        (
+                            "pub struct ColdFirstFolderNode {\n"
+                            "    pub dir_id: u32,\n"
+                            "    pub own_max_mtime_ns: i64,\n"
+                            "    pub subtree_max_mtime_ns: i64,\n"
+                            "    pub dirty_bytes: u64,\n"
+                            "}\n"
+                            "impl ColdFirstFolderNode {\n"
+                            "    pub fn priority_key(&self) -> (i64, i32, i64, u32) {\n"
+                            "        (self.own_max_mtime_ns, -1, -(self.dirty_bytes as i64), self.dir_id)\n"
+                            "    }\n"
+                            "}\n"
+                        )
+                        * 90
+                    )
+
+            csv_path = os.path.join(corpus_dir, "tables", "telemetry_metrics.csv")
+            if not os.path.exists(csv_path):
+                with open(csv_path, "w", encoding="utf-8") as f:
+                    f.write("timestamp_utc,host_id,cpu_usage_pct,idle_seconds,chain_id,saved_bytes\n")
+                    for i in range(600):
+                        f.write(
+                            f"2026-10-17T12:{i % 60:02d}:00Z,node-{(i % 8) + 1:02d},"
+                            f"{14.5 + (i % 20) * 0.8:.2f},{900 + i * 5},CHAIN_{(i % 10) + 1:02d},{65536 + i * 128}\n"
+                        )
+
+            ndjson_path = os.path.join(corpus_dir, "tables", "audit_events.ndjson")
+            if not os.path.exists(ndjson_path):
+                with open(ndjson_path, "w", encoding="utf-8") as f:
+                    for i in range(300):
+                        f.write(
+                            json.dumps(
+                                {
+                                    "event_id": i + 1,
+                                    "service": "reserv-daemon",
+                                    "status": "OK",
+                                    "folder": f"folder_{(i % 20) + 1:02d}",
+                                    "ratio": round(3.45 + (i % 7) * 0.12, 3),
+                                }
+                            )
+                            + "\n"
+                        )
+
+            png_path = os.path.join(corpus_dir, "media", "dashboard_diagram.png")
+            if not os.path.exists(png_path):
+                with open(png_path, "wb") as f:
+                    f.write(_make_valid_png(48, 48))
+
+            wav_path = os.path.join(corpus_dir, "media", "notification_chime_stereo.wav")
+            if not os.path.exists(wav_path):
+                with open(wav_path, "wb") as f:
+                    f.write(_make_valid_stereo_wav(4096))
+
+            elf_path = os.path.join(corpus_dir, "binaries", "synthetic_x86_64_module.elf")
+            if not os.path.exists(elf_path):
+                elf_buf = bytearray(b"\x7fELF\x02\x01\x01\x00" + b"\x00" * 8 + struct.pack("<HH", 2, 0x3E))
+                for i in range(1200):
+                    elf_buf.extend(b"\x55\x48\x89\xE5\xE8")
+                    elf_buf.extend(struct.pack("<i", 4096 - i * 5))
+                    elf_buf.extend(b"\x0F\x84")
+                    elf_buf.extend(struct.pack("<i", 2048 - i * 7))
+                with open(elf_path, "wb") as f:
+                    f.write(bytes(elf_buf))
+
+            zip_path = os.path.join(corpus_dir, "containers", "project_bundle.zip")
+            if not os.path.exists(zip_path):
+                with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+                    zf.writestr(
+                        "manifest.json",
+                        json.dumps({"bundle": "reserv-nested-demo", "version": "1.0.0", "items": list(range(100))}, indent=2),
+                    )
+                    zf.writestr(
+                        "notes/summary.txt",
+                        "Вложенный файл внутри ZIP-контейнера, который деконструируется через CHAIN_10 Reflate!\n" * 60,
+                    )
+
+            targz_path = os.path.join(corpus_dir, "containers", "logs_snapshot.tar.gz")
+            if not os.path.exists(targz_path):
+                tar_io = io.BytesIO()
+                with tarfile.open(fileobj=tar_io, mode="w") as tf:
+                    payload = ("2026-10-17 INFO [reserv-live] Cold-first folder compression completed.\n" * 80).encode("utf-8")
+                    ti = tarfile.TarInfo("var/log/reserv_daemon.log")
+                    ti.size = len(payload)
+                    tf.addfile(ti, io.BytesIO(payload))
+                with open(targz_path, "wb") as f:
+                    f.write(gzip.compress(tar_io.getvalue(), compresslevel=6))
+
+            # 2. Наполняем иерархию из 20 папок с вложенными подпапками и разными временами модификации (Вариант задачи 2)
+            now_ts = time.time()
+            for folder_idx in range(1, 21):
+                days_ago = (21 - folder_idx) * 9.0
+                folder_mtime = now_ts - (days_ago * 86400.0)
+                top_folder_name = f"folder_{folder_idx:02d}_age_{int(days_ago)}d"
+                top_folder_path = os.path.join(live_root_dir, top_folder_name)
+
+                for sub_idx, sub_name in enumerate(("01_reports", "02_datasets", "03_configs"), start=1):
+                    sub_path = os.path.join(top_folder_path, sub_name)
+                    os.makedirs(sub_path, exist_ok=True)
+                    sub_mtime = folder_mtime - (sub_idx * 1800.0)
+
+                    f_path = os.path.join(sub_path, f"module_{folder_idx:02d}_{sub_name}.txt")
+                    if not os.path.exists(f_path):
+                        with open(f_path, "w", encoding="utf-8") as wf:
+                            wf.write(
+                                f"Каталог #{folder_idx:02d} ({top_folder_name}) / Подпапка {sub_name}\n"
+                                f"Возраст последнего изменения: ~{days_ago:.1f} дней назад.\n"
+                                + ("Данные для инкрементального фонового Solid-сжатия по алгоритму Cold-First.\n" * 25)
+                            )
+                        os.utime(f_path, (sub_mtime, sub_mtime))
+                        os.utime(sub_path, (sub_mtime, sub_mtime))
+
+                top_readme = os.path.join(top_folder_path, f"index_{folder_idx:02d}.md")
+                if not os.path.exists(top_readme):
+                    with open(top_readme, "w", encoding="utf-8") as wf:
+                        wf.write(
+                            f"# Папка #{folder_idx:02d}: {top_folder_name}\n"
+                            + ("Описание модуля и контрольные суммы сегментов.\n" * 20)
+                        )
+                    os.utime(top_readme, (folder_mtime, folder_mtime))
+                    os.utime(top_folder_path, (folder_mtime, folder_mtime))
+
+            with open(marker_path, "w", encoding="utf-8") as mf:
+                mf.write("1\n")
+
+        # Регистрируем 2 демонстрационные задачи в SQLite, если список задач пуст
+        existing_tasks = storage.list_tasks()
+        result_paths: Dict[str, str] = {
             "corpus_dir": corpus_dir,
             "live_root_dir": live_root_dir,
             "archives_dir": archives_dir,
             "restored_dir": restored_dir,
-            "one_shot_task_id": t1["id"],
-            "live_task_id": t2["id"],
         }
+        if not existing_tasks:
+            t1 = storage.create_task(
+                name="1. Максимальное сжатие корпуса (Все типы + Вложенные архивы)",
+                task_mode="ONE_SHOT_MAX",
+                source_paths=[corpus_dir],
+                output_archive_path=os.path.join(archives_dir, "heterogeneous_corpus_max.rsvx"),
+                password=None,
+                solid_block_size_mb=16,
+            )
+            t2 = storage.create_task(
+                name="2. Живое сжатие: Иерархия из 20 папок и подпапок (Cold-First)",
+                task_mode="LIVE_CONTINUOUS",
+                source_paths=[live_root_dir],
+                output_archive_path=os.path.join(archives_dir, "live_20_folders_cold_first.rsvx"),
+                password=None,
+                solid_block_size_mb=16,
+                cpu_limit_pct=50.0,
+                idle_min_seconds=900,
+            )
+            result_paths["one_shot_task_id"] = t1["id"]
+            result_paths["live_task_id"] = t2["id"]
 
-    return {
-        "corpus_dir": corpus_dir,
-        "live_root_dir": live_root_dir,
-        "archives_dir": archives_dir,
-        "restored_dir": restored_dir,
-    }
+        _DEMO_INITIALIZED_CACHE[cache_key] = dict(result_paths)
+        return result_paths

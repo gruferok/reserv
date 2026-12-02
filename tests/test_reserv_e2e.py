@@ -515,6 +515,10 @@ def test_live_compression_20_folders_cold_first_and_governor(tmp_path) -> None:
 def test_fastapi_server_endpoints(tmp_path, monkeypatch) -> None:
     # TestClient без context manager не запускает startup lifespan. Явно выполняем
     # штатный demo-bootstrap, чтобы тест не зависел от локального workspace_data.
+    db_file = tmp_path / "reserv_state.sqlite3"
+    test_storage = TaskStorage(str(db_file))
+    monkeypatch.setattr(server_module, "storage", test_storage)
+    monkeypatch.setattr(server_module, "WORKSPACE_DATA_DIR", str(tmp_path))
     monkeypatch.delenv("SKIP_BOOTSTRAP", raising=False)
     server_module._bootstrap_initial_demo_runs()
     client = TestClient(app)
@@ -1408,3 +1412,55 @@ def test_governor_activity_detection_startup_idle_recovery_os_probe_and_ws(tmp_p
         monkeypatch.setattr(server_module.global_governor._os_probe, "query_native_idle", orig_probe_query)
         monkeypatch.setattr(server_module.global_governor._os_probe, "poll_hid_interrupt_activity", orig_probe_hid)
         server_module.global_governor.set_simulation_metrics(cpu_pct=None, idle_sec=None)
+
+
+def test_refresh_fast_path_skips_redundant_disk_init_and_walks(tmp_path, monkeypatch) -> None:
+    import reserv_core.storage as storage_module
+    from reserv_core.storage import ensure_demo_workspace
+
+    ws_dir = tmp_path / "fast_ws"
+    st = TaskStorage(str(ws_dir / "state.sqlite3"))
+
+    makedirs_calls = 0
+    orig_makedirs = storage_module.os.makedirs
+
+    def counted_makedirs(*args, **kwargs):
+        nonlocal makedirs_calls
+        makedirs_calls += 1
+        return orig_makedirs(*args, **kwargs)
+
+    monkeypatch.setattr(storage_module.os, "makedirs", counted_makedirs)
+
+    # 1. Первый вызов создает воркспейс и маркер `.demo_workspace_ready`
+    p1 = ensure_demo_workspace(str(ws_dir), st)
+    assert Path(ws_dir / ".demo_workspace_ready").is_file()
+    first_makedirs = makedirs_calls
+    assert first_makedirs > 20
+
+    # 2. Повторный вызов (имитация «Обновить») не делает лишних makedirs/обходов
+    makedirs_calls = 0
+    p2 = ensure_demo_workspace(str(ws_dir), st)
+    assert p2["corpus_dir"] == p1["corpus_dir"]
+    assert makedirs_calls == 0
+
+    # 3. GET /api/v1/tasks по умолчанию не запускает scan_roots (live_sessions не создаются при обновлении)
+    monkeypatch.setattr(server_module, "storage", st)
+    monkeypatch.setattr(server_module, "live_sessions", {})
+    monkeypatch.setattr(server_module, "WORKSPACE_DATA_DIR", str(ws_dir))
+    monkeypatch.setattr(server_module, "demo_paths", p2)
+
+    client = TestClient(app)
+    r_ov = client.get("/api/v1/system/overview")
+    assert r_ov.status_code == 200
+    assert makedirs_calls == 0
+
+    r_tasks = client.get("/api/v1/tasks")
+    assert r_tasks.status_code == 200
+    assert len(r_tasks.json()["tasks"]) == 2
+    assert server_module.live_sessions == {}
+
+    r_tasks_full = client.get("/api/v1/tasks?include_live_status=true")
+    assert r_tasks_full.status_code == 200
+    live_t = next(t for t in r_tasks_full.json()["tasks"] if t["task_mode"] == "LIVE_CONTINUOUS")
+    assert live_t["live_status"]["total_directories"] >= 80
+

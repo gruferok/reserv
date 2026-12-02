@@ -1671,6 +1671,7 @@
       lastGovernor: null,
       browserActivityTracking: true,
       lastActivitySentAt: 0,
+      refreshPromise: null,
     };
 
     const IDLE_SOURCE_LABELS = {
@@ -1756,18 +1757,31 @@
     }
 
     async function apiCall(path, options = {}) {
-      const res = await fetch(path, {
-        headers: { 'Content-Type': 'application/json' },
-        ...options,
-      });
-      let data = {};
+      const timeoutMs = Number(options.timeoutMs || 15000);
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
       try {
-        data = await res.json();
-      } catch (_) {}
-      if (!res.ok) {
-        throw new Error(data.detail || `Ошибка сервера (${res.status})`);
+        const res = await fetch(path, {
+          headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
+          ...options,
+        });
+        let data = {};
+        try {
+          data = await res.json();
+        } catch (_) {}
+        if (!res.ok) {
+          throw new Error(data.detail || `Ошибка сервера (${res.status})`);
+        }
+        return data;
+      } catch (err) {
+        if (err && err.name === 'AbortError') {
+          throw new Error('Превышено время ожидания ответа сервера');
+        }
+        throw err;
+      } finally {
+        clearTimeout(timer);
       }
-      return data;
     }
 
     async function withButtonBusy(btn, fn) {
@@ -1795,6 +1809,10 @@
       document.getElementById('topbar-title').textContent = TAB_TITLES[tabId] || 'RESERV';
       if (tabId === 'tab-live' && state.activeLiveTaskId) {
         loadColdQueue(state.activeLiveTaskId);
+      } else if (tabId === 'tab-restore' && document.getElementById('inspect-archive-path').value && !state.inspectedArchive) {
+        inspectArchive(null, { silent: true });
+      } else if (tabId === 'tab-analyzer' && document.getElementById('analyze-target-path').value && !state.analyzedData) {
+        runAnalyzerPreview(null, { silent: true });
       }
     }
 
@@ -1880,7 +1898,11 @@
     }
 
     async function loadOverviewAndTasks() {
-      state.systemOverview = await apiCall('/api/v1/system/overview');
+      const [overviewData, tData] = await Promise.all([
+        apiCall('/api/v1/system/overview'),
+        apiCall('/api/v1/tasks'),
+      ]);
+      state.systemOverview = overviewData;
       renderGovernorHeader(state.systemOverview.governor);
 
       const wp = state.systemOverview.workspace_paths || {};
@@ -1906,7 +1928,6 @@
         wpBox.textContent = 'Автогенерация демо-каталогов отключена (SKIP_BOOTSTRAP)';
       }
 
-      const tData = await apiCall('/api/v1/tasks');
       state.tasks = tData.tasks || [];
 
       const totalTasks = state.tasks.length;
@@ -2603,20 +2624,30 @@
     // ОБНОВЛЕНИЕ И WEBSOCKET
     // ==================================================================
     async function refreshAll(opts = {}) {
-      try {
-        await loadOverviewAndTasks();
-        if (state.activeLiveTaskId && document.getElementById('tab-live').classList.contains('active')) {
-          await loadColdQueue(state.activeLiveTaskId);
+      if (state.refreshPromise) return state.refreshPromise;
+      const btn = opts.button || null;
+      const silent = Boolean(opts.silent);
+      const run = async () => {
+        try {
+          await loadOverviewAndTasks();
+          if (state.activeLiveTaskId && document.getElementById('tab-live').classList.contains('active')) {
+            await loadColdQueue(state.activeLiveTaskId);
+          } else if (document.getElementById('tab-restore').classList.contains('active') && document.getElementById('inspect-archive-path').value) {
+            await inspectArchive(null, { silent: true });
+          } else if (document.getElementById('tab-analyzer').classList.contains('active') && document.getElementById('analyze-target-path').value) {
+            await runAnalyzerPreview(null, { silent: true });
+          }
+          if (!silent) {
+            showToast('Данные обновлены', 'ok');
+          }
+        } catch (e) {
+          showToast(`Ошибка обновления: ${e.message}`, 'err');
+        } finally {
+          state.refreshPromise = null;
         }
-        if (document.getElementById('inspect-archive-path').value && !state.inspectedArchive) {
-          await inspectArchive(null, { silent: Boolean(opts.silent) });
-        }
-        if (document.getElementById('analyze-target-path').value && !state.analyzedData) {
-          await runAnalyzerPreview(null, { silent: Boolean(opts.silent) });
-        }
-      } catch (e) {
-        showToast(`Ошибка обновления: ${e.message}`, 'err');
-      }
+      };
+      state.refreshPromise = withButtonBusy(btn, run);
+      return state.refreshPromise;
     }
 
     function setWsIndicator(status) {
@@ -2773,7 +2804,9 @@
       document.getElementById('create-task-form').addEventListener('submit', handleCreateTask);
       document.getElementById('btn-preset-corpus').addEventListener('click', fillPresetCorpus);
       document.getElementById('btn-preset-live').addEventListener('click', fillPresetLive20);
-      document.getElementById('btn-refresh-all').addEventListener('click', () => refreshAll({ silent: false }));
+      document.getElementById('btn-refresh-all').addEventListener('click', (ev) =>
+        refreshAll({ silent: false, button: ev.currentTarget })
+      );
 
       document.getElementById('live-task-select').addEventListener('change', (ev) => {
         state.activeLiveTaskId = ev.target.value;
