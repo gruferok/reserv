@@ -1324,10 +1324,87 @@ def test_code_review_pass_9_mseg_incremental_live_crypto_and_api(tmp_path, monke
         assert len(r_runs.json()["runs"]) == 1
 
 
+def test_governor_activity_detection_startup_idle_recovery_os_probe_and_ws(tmp_path, monkeypatch) -> None:
+    from reserv_core.live_engine import GOV_STATE_ACTIVE_COMPRESSING, GOV_STATE_PAUSED_USER_ACTIVE
 
+    # 1. При инициализации регулятор НЕ должен стартовать в ACTIVE_COMPRESSING
+    gov = ResourceAndIdleGovernor()
+    try:
+        # Изолируем тест от внешнего окружения контейнера/ОС
+        monkeypatch.setattr(gov._os_probe, "query_native_idle", lambda: None)
+        monkeypatch.setattr(gov._os_probe, "poll_hid_interrupt_activity", lambda: False)
 
+        init_tel = gov.evaluate()
+        assert init_tel.state == GOV_STATE_PAUSED_USER_ACTIVE
+        assert init_tel.can_compress is False
+        assert init_tel.user_idle_sec < 900.0
+        assert init_tel.idle_source == "app_activity"
 
+        # 2. Симуляция длительного простоя -> ACTIVE_COMPRESSING, затем notify_user_activity
+        # сбрасывает simulation_override (не замораживает _simulated_idle_sec на 0.0 навечно)
+        sim_tel = gov.set_simulation_metrics(cpu_pct=15.0, idle_sec=960.0)
+        assert sim_tel.state == GOV_STATE_ACTIVE_COMPRESSING
+        assert sim_tel.can_compress is True
+        assert sim_tel.simulation_override == "active_override"
 
+        act_tel = gov.notify_user_activity(source="browser_ui")
+        assert act_tel.state == GOV_STATE_PAUSED_USER_ACTIVE
+        assert act_tel.can_compress is False
+        assert act_tel.idle_source == "browser_ui"
+        assert act_tel.user_idle_sec < 1.0
+        assert gov._simulated_idle_sec is None
 
+        # Эмулируем прошествие 910 секунд по monotonic-часам: простой должен естественно набегать
+        gov._last_input_ts -= 910.0
+        recovered = gov.evaluate()
+        assert recovered.state == GOV_STATE_ACTIVE_COMPRESSING
+        assert recovered.user_idle_sec >= 910.0
 
+        # Полный сброс симуляции снимает simulation_override
+        cleared = gov.set_simulation_metrics(cpu_pct=None, idle_sec=None)
+        assert cleared.simulation_override is None
 
+        # 3. Системный детектор ОС сообщает об уменьшении простоя (1000 с -> 0.5 с):
+        # регулятор обязан мгновенно вернуться в PAUSED_USER_ACTIVE и зафиксировать источник ОС
+        native_values = iter([(1000.0, "linux_x11_xss"), (0.5, "linux_x11_xss")])
+        monkeypatch.setattr(gov._os_probe, "query_native_idle", lambda: next(native_values))
+        gov.evaluate()  # baseline 1000s
+        dropped = gov.evaluate()  # drop to 0.5s
+        assert dropped.state == GOV_STATE_PAUSED_USER_ACTIVE
+        assert dropped.can_compress is False
+        assert dropped.user_idle_sec < 5.0
+        assert dropped.idle_source == "linux_x11_xss"
+    finally:
+        gov.close()
+
+    # 4. REST POST /api/v1/telemetry/activity и WebSocket сообщение user_activity
+    monkeypatch.setattr(server_module, "storage", TaskStorage(str(tmp_path / "act.sqlite3")))
+    monkeypatch.setattr(server_module, "live_sessions", {})
+    orig_probe_query = server_module.global_governor._os_probe.query_native_idle
+    orig_probe_hid = server_module.global_governor._os_probe.poll_hid_interrupt_activity
+    monkeypatch.setattr(server_module.global_governor._os_probe, "query_native_idle", lambda: None)
+    monkeypatch.setattr(server_module.global_governor._os_probe, "poll_hid_interrupt_activity", lambda: False)
+    try:
+        with TestClient(app) as client:
+            client.post("/api/v1/telemetry/governor/simulate", json={"reset_to_eligible": True})
+            r_act = client.post("/api/v1/telemetry/activity", json={"source": "browser_ui"})
+            assert r_act.status_code == 200
+            act_data = r_act.json()
+            assert act_data["state"] == GOV_STATE_PAUSED_USER_ACTIVE
+            assert act_data["can_compress"] is False
+            assert act_data["idle_source"] == "browser_ui"
+            assert act_data["user_idle_sec"] < 1.0
+
+            client.post("/api/v1/telemetry/governor/simulate", json={"reset_to_eligible": True})
+            with client.websocket_connect("/api/v1/ws/events") as ws:
+                first_tick = ws.receive_json()
+                assert first_tick["governor"]["state"] == GOV_STATE_ACTIVE_COMPRESSING
+                ws.send_json({"type": "user_activity", "source": "browser_ui"})
+                next_tick = ws.receive_json()
+                assert next_tick["governor"]["state"] == GOV_STATE_PAUSED_USER_ACTIVE
+                assert next_tick["governor"]["can_compress"] is False
+                assert next_tick["governor"]["idle_source"] == "browser_ui"
+    finally:
+        monkeypatch.setattr(server_module.global_governor._os_probe, "query_native_idle", orig_probe_query)
+        monkeypatch.setattr(server_module.global_governor._os_probe, "poll_hid_interrupt_activity", orig_probe_hid)
+        server_module.global_governor.set_simulation_metrics(cpu_pct=None, idle_sec=None)

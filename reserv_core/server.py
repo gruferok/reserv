@@ -173,6 +173,10 @@ async def lifespan(_app: FastAPI):
             await asyncio.to_thread(sess.stop_background_worker, 1.0)
         except Exception:
             pass
+    try:
+        global_governor.close()
+    except Exception:
+        pass
 
 
 app = FastAPI(
@@ -333,6 +337,10 @@ class GovernorSimulateRequest(BaseModel):
     trigger_user_activity: bool = False
     reset_to_eligible: bool = False
     clear_simulation: bool = False
+
+
+class ActivityReportRequest(BaseModel):
+    source: str = Field("browser_ui", min_length=1, max_length=64)
 
 
 class SimulateFsEventRequest(BaseModel):
@@ -707,13 +715,19 @@ async def get_governor_telemetry() -> Dict[str, Any]:
     return global_governor.evaluate().to_dict()
 
 
+@app.post("/api/v1/telemetry/activity")
+async def report_user_activity(req: ActivityReportRequest) -> Dict[str, Any]:
+    tel = global_governor.notify_user_activity(source=req.source)
+    return tel.to_dict()
+
+
 @app.post("/api/v1/telemetry/governor/simulate")
 async def simulate_governor_state(req: GovernorSimulateRequest) -> Dict[str, Any]:
     if req.clear_simulation:
         tel = global_governor.set_simulation_metrics(cpu_pct=None, idle_sec=None)
         return tel.to_dict()
     if req.trigger_user_activity:
-        tel = global_governor.notify_user_activity()
+        tel = global_governor.notify_user_activity(source="manual_test")
         return tel.to_dict()
     if req.reset_to_eligible:
         tel = global_governor.set_simulation_metrics(cpu_pct=18.5, idle_sec=960.0)
@@ -894,7 +908,13 @@ async def websocket_telemetry(ws: WebSocket) -> None:
                     "task_progress": _snapshot_task_progress(),
                 }
             )
-            await asyncio.sleep(1.0)
+            try:
+                msg = await asyncio.wait_for(ws.receive_json(), timeout=1.0)
+                if isinstance(msg, dict) and msg.get("type") == "user_activity":
+                    src = str(msg.get("source") or "browser_ui").strip()[:64] or "browser_ui"
+                    global_governor.notify_user_activity(source=src)
+            except asyncio.TimeoutError:
+                pass
     except WebSocketDisconnect:
         pass
     finally:

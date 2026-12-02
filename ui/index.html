@@ -1347,7 +1347,14 @@
                 </div>
               </div>
 
-              <div id="live-gov-reason" class="notice-box" style="margin-bottom:14px;">Ожидание телеметрии…</div>
+              <div id="live-gov-reason" class="notice-box" style="margin-bottom:10px;">Ожидание телеметрии…</div>
+              <div style="font-size:12px; color:var(--text-secondary); margin-bottom:12px;">
+                Источник детектора активности: <strong id="live-gov-source" class="mono">—</strong>
+              </div>
+              <label class="check-label" style="margin-bottom:12px;">
+                <input type="checkbox" id="gov-track-browser-activity" checked />
+                <span>Отслеживать ввод в браузере (мышь / клавиатура)</span>
+              </label>
 
               <div class="btn-row">
                 <button class="btn btn-success btn-sm" type="button" data-sim-gov="eligible">Разрешить (ЦП 18.5%, 16 мин)</button>
@@ -1661,6 +1668,21 @@
       deleteTaskId: null,
       wsTimer: null,
       ws: null,
+      lastGovernor: null,
+      browserActivityTracking: true,
+      lastActivitySentAt: 0,
+    };
+
+    const IDLE_SOURCE_LABELS = {
+      win32_getlastinputinfo: 'ОС Windows (GetLastInputInfo)',
+      macos_cgevent: 'ОС macOS (CGEventSource)',
+      linux_x11_xss: 'ОС Linux X11 (XScreenSaver)',
+      linux_dbus_idle: 'ОС Linux Wayland / D-Bus',
+      linux_hid_irq: 'Аппаратный HID (/proc/interrupts)',
+      browser_ui: 'Активность в веб-панели',
+      manual_test: 'Ручной сброс',
+      app_activity: 'Старт / активность приложения',
+      simulation: 'Ручная симуляция',
     };
 
     const TAB_TITLES = {
@@ -1778,11 +1800,13 @@
 
     function renderGovernorHeader(gov) {
       if (!gov) return;
+      state.lastGovernor = gov;
+      const isSimulated = Boolean(gov.simulation_override);
       const hdrState = document.getElementById('hdr-gov-state');
       const hdrCpu = document.getElementById('hdr-cpu-val');
       const hdrIdle = document.getElementById('hdr-idle-val');
 
-      hdrState.textContent = `${gov.state}${gov.simulated ? ' (сим.)' : ''}`;
+      hdrState.textContent = `${gov.state}${isSimulated ? ' (сим.)' : ''}`;
       hdrState.className = 'telemetry-val ' + (gov.can_compress ? 'ok' : 'warn');
       hdrCpu.textContent = `${gov.cpu_usage_pct.toFixed(1)}%`;
       hdrCpu.className = 'telemetry-val num ' + (gov.cpu_usage_pct < 45 ? 'ok' : gov.cpu_usage_pct < 50 ? 'warn' : 'err');
@@ -1791,7 +1815,7 @@
 
       const liveState = document.getElementById('live-gov-state');
       if (liveState) {
-        liveState.textContent = `${gov.state}${gov.simulated ? ' · СИМУЛЯЦИЯ' : ''}`;
+        liveState.textContent = `${gov.state}${isSimulated ? ' · СИМУЛЯЦИЯ' : ''}`;
         liveState.className = 'code-tag ' + (gov.can_compress ? 'clean' : 'warm');
         document.getElementById('live-gov-cpu').textContent = `${gov.cpu_usage_pct.toFixed(1)}%`;
         document.getElementById('live-gov-idle').textContent = `${(gov.user_idle_sec / 60).toFixed(1)} мин (${gov.user_idle_sec.toFixed(0)} с)`;
@@ -1808,7 +1832,35 @@
         const reasonBox = document.getElementById('live-gov-reason');
         reasonBox.textContent = gov.reason;
         reasonBox.className = 'notice-box ' + (gov.can_compress ? 'ok' : '');
+
+        const srcEl = document.getElementById('live-gov-source');
+        if (srcEl) {
+          const srcKey = gov.idle_source || 'app_activity';
+          srcEl.textContent = IDLE_SOURCE_LABELS[srcKey] || srcKey;
+        }
       }
+    }
+
+    function reportBrowserActivity() {
+      if (!state.browserActivityTracking) return;
+      if (state.lastGovernor && state.lastGovernor.simulation_override) return;
+      const now = performance.now();
+      if (now - state.lastActivitySentAt < 1500) return;
+      state.lastActivitySentAt = now;
+      if (state.ws && state.ws.readyState === WebSocket.OPEN) {
+        try {
+          state.ws.send(JSON.stringify({ type: 'user_activity', source: 'browser_ui' }));
+          return;
+        } catch (_) {}
+      }
+      fetch('/api/v1/telemetry/activity', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ source: 'browser_ui' }),
+      })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((gov) => { if (gov) renderGovernorHeader(gov); })
+        .catch(() => {});
     }
 
     function fillPresetCorpus() {
@@ -2794,6 +2846,16 @@
         } catch (e) {
           showToast(`Ошибка удаления: ${e.message}`, 'err');
         }
+      });
+
+      const trackCb = document.getElementById('gov-track-browser-activity');
+      if (trackCb) {
+        trackCb.addEventListener('change', (ev) => {
+          state.browserActivityTracking = Boolean(ev.target.checked);
+        });
+      }
+      ['pointermove', 'pointerdown', 'keydown', 'wheel', 'touchstart'].forEach((evtName) => {
+        window.addEventListener(evtName, reportBrowserActivity, { passive: true });
       });
 
       await refreshAll({ silent: true });

@@ -14,9 +14,13 @@
 
 from __future__ import annotations
 
+import ctypes
 import heapq
 import os
+import shutil
 import stat
+import subprocess
+import sys
 import threading
 import time
 from dataclasses import dataclass, field
@@ -39,6 +43,257 @@ GOV_STATE_PAUSED_USER_ACTIVE = "PAUSED_USER_ACTIVE"
 GOV_STATE_PAUSED_HIGH_CPU = "PAUSED_HIGH_CPU"
 
 
+class _OsIdleProbe:
+    """
+    Кроссплатформенный детектор активности пользователя на уровне ОС:
+    - Windows: Win32 GetLastInputInfo + GetTickCount (с защитой от 49.7-дневного переполнения);
+    - macOS: CoreGraphics CGEventSourceSecondsSinceLastEventType;
+    - Linux: X11 XScreenSaverQueryInfo, Wayland D-Bus IdleMonitor / ScreenSaver,
+      а также подсчёт HID-прерываний в /proc/interrupts.
+    """
+
+    def __init__(self) -> None:
+        self._win_user32: Any = None
+        self._win_kernel32: Any = None
+        self._win_lii_cls: Any = None
+        self._win_prev_dw_time: Optional[int] = None
+        self._win_last_change_mono: Optional[float] = None
+
+        self._mac_cg: Any = None
+
+        self._x11_lib: Any = None
+        self._xss_lib: Any = None
+        self._x11_display: Any = None
+        self._x11_root: Any = None
+        self._x11_info: Any = None
+        self._x11_failed: bool = False
+
+        self._dbus_last_probe_mono: float = 0.0
+        self._dbus_cached_idle_sec: Optional[float] = None
+        self._dbus_unavailable_until_mono: float = 0.0
+
+        self._hid_prev_irq_sum: Optional[int] = None
+
+    def close(self) -> None:
+        if self._x11_display and self._x11_lib:
+            try:
+                if self._x11_info:
+                    self._x11_lib.XFree(self._x11_info)
+                self._x11_lib.XCloseDisplay(self._x11_display)
+            except Exception:
+                pass
+            self._x11_display = None
+            self._x11_info = None
+
+    def _probe_windows(self) -> Optional[Tuple[float, str]]:
+        if sys.platform != "win32":
+            return None
+        try:
+            if self._win_user32 is None:
+                class LASTINPUTINFO(ctypes.Structure):
+                    _fields_ = [("cbSize", ctypes.c_uint), ("dwTime", ctypes.c_uint32)]
+
+                self._win_lii_cls = LASTINPUTINFO
+                self._win_user32 = ctypes.windll.user32  # type: ignore[attr-defined]
+                self._win_kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+                self._win_kernel32.GetTickCount.restype = ctypes.c_uint32
+
+            lii = self._win_lii_cls()
+            lii.cbSize = ctypes.sizeof(self._win_lii_cls)
+            if not self._win_user32.GetLastInputInfo(ctypes.byref(lii)):
+                return None
+
+            tick32 = int(self._win_kernel32.GetTickCount())
+            dw_time = int(lii.dwTime)
+            delta_ms = (tick32 - dw_time) & 0xFFFFFFFF
+            delta_sec = delta_ms / 1000.0
+            now_mono = time.monotonic()
+
+            if self._win_prev_dw_time is None or dw_time != self._win_prev_dw_time:
+                self._win_prev_dw_time = dw_time
+                self._win_last_change_mono = now_mono - delta_sec
+
+            idle_sec = max(0.0, now_mono - (self._win_last_change_mono or now_mono))
+            return (idle_sec, "win32_getlastinputinfo")
+        except Exception:
+            return None
+
+    def _probe_macos(self) -> Optional[Tuple[float, str]]:
+        if sys.platform != "darwin":
+            return None
+        try:
+            if self._mac_cg is None:
+                for path in (
+                    "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics",
+                    "/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices",
+                ):
+                    if os.path.exists(path):
+                        lib = ctypes.CDLL(path)
+                        fn = lib.CGEventSourceSecondsSinceLastEventType
+                        fn.argtypes = [ctypes.c_int32, ctypes.c_uint32]
+                        fn.restype = ctypes.c_double
+                        self._mac_cg = lib
+                        break
+            if self._mac_cg is None:
+                return None
+            # kCGEventSourceStateCombinedSessionState = 0, kCGAnyInputEventType = 0xFFFFFFFF
+            idle_sec = float(self._mac_cg.CGEventSourceSecondsSinceLastEventType(0, 0xFFFFFFFF))
+            if idle_sec < 0.0:
+                return None
+            return (idle_sec, "macos_cgevent")
+        except Exception:
+            return None
+
+    def _probe_linux_x11(self) -> Optional[Tuple[float, str]]:
+        if not sys.platform.startswith("linux") or self._x11_failed or not os.environ.get("DISPLAY"):
+            return None
+        try:
+            if self._x11_display is None:
+                class XScreenSaverInfo(ctypes.Structure):
+                    _fields_ = [
+                        ("window", ctypes.c_ulong),
+                        ("state", ctypes.c_int),
+                        ("kind", ctypes.c_int),
+                        ("til_or_since", ctypes.c_ulong),
+                        ("idle", ctypes.c_ulong),
+                        ("eventMask", ctypes.c_ulong),
+                    ]
+
+                self._x11_lib = ctypes.CDLL("libX11.so.6")
+                self._xss_lib = ctypes.CDLL("libXss.so.1")
+                self._x11_lib.XOpenDisplay.argtypes = [ctypes.c_char_p]
+                self._x11_lib.XOpenDisplay.restype = ctypes.c_void_p
+                self._x11_lib.XDefaultRootWindow.argtypes = [ctypes.c_void_p]
+                self._x11_lib.XDefaultRootWindow.restype = ctypes.c_ulong
+                self._x11_lib.XFree.argtypes = [ctypes.c_void_p]
+                self._x11_lib.XCloseDisplay.argtypes = [ctypes.c_void_p]
+                self._xss_lib.XScreenSaverAllocInfo.restype = ctypes.POINTER(XScreenSaverInfo)
+                self._xss_lib.XScreenSaverQueryInfo.argtypes = [
+                    ctypes.c_void_p,
+                    ctypes.c_ulong,
+                    ctypes.POINTER(XScreenSaverInfo),
+                ]
+                self._xss_lib.XScreenSaverQueryInfo.restype = ctypes.c_int
+
+                dpy = self._x11_lib.XOpenDisplay(None)
+                if not dpy:
+                    self._x11_failed = True
+                    return None
+                info = self._xss_lib.XScreenSaverAllocInfo()
+                if not info:
+                    self._x11_lib.XCloseDisplay(dpy)
+                    self._x11_failed = True
+                    return None
+                self._x11_display = dpy
+                self._x11_root = self._x11_lib.XDefaultRootWindow(dpy)
+                self._x11_info = info
+
+            ok = self._xss_lib.XScreenSaverQueryInfo(self._x11_display, self._x11_root, self._x11_info)
+            if not ok:
+                return None
+            return (max(0.0, float(self._x11_info.contents.idle) / 1000.0), "linux_x11_xss")
+        except Exception:
+            self._x11_failed = True
+            return None
+
+    def _probe_linux_dbus(self) -> Optional[Tuple[float, str]]:
+        if not sys.platform.startswith("linux"):
+            return None
+        if not os.environ.get("DBUS_SESSION_BUS_ADDRESS"):
+            return None
+        now_mono = time.monotonic()
+        if now_mono < self._dbus_unavailable_until_mono:
+            return None
+        if (now_mono - self._dbus_last_probe_mono) < 2.0 and self._dbus_cached_idle_sec is not None:
+            elapsed = max(0.0, now_mono - self._dbus_last_probe_mono)
+            return (self._dbus_cached_idle_sec + elapsed, "linux_dbus_idle")
+
+        gdbus = shutil.which("gdbus")
+        if not gdbus:
+            self._dbus_unavailable_until_mono = now_mono + 60.0
+            return None
+
+        queries = (
+            (
+                "org.gnome.Mutter.IdleMonitor",
+                "/org/gnome/Mutter/IdleMonitor/Core",
+                "org.gnome.Mutter.IdleMonitor.GetIdletime",
+                0.001,
+            ),
+            (
+                "org.freedesktop.ScreenSaver",
+                "/org/freedesktop/ScreenSaver",
+                "org.freedesktop.ScreenSaver.GetSessionIdleTime",
+                0.001,
+            ),
+        )
+        for dest, obj_path, method, scale in queries:
+            try:
+                res = subprocess.run(
+                    [gdbus, "call", "--session", "--dest", dest, "--object-path", obj_path, "--method", method],
+                    capture_output=True,
+                    text=True,
+                    timeout=0.15,
+                    check=False,
+                )
+                if res.returncode == 0 and res.stdout:
+                    digits = "".join(ch for ch in res.stdout if ch.isdigit())
+                    if digits:
+                        idle_val = float(int(digits)) * scale
+                        self._dbus_last_probe_mono = now_mono
+                        self._dbus_cached_idle_sec = idle_val
+                        return (idle_val, "linux_dbus_idle")
+            except Exception:
+                continue
+
+        self._dbus_unavailable_until_mono = now_mono + 60.0
+        return None
+
+    def poll_hid_interrupt_activity(self) -> bool:
+        """Возвращает True, если с прошлого опроса выросли аппаратные HID/клавиатура/мышь прерывания."""
+        if not sys.platform.startswith("linux") or not os.path.isfile("/proc/interrupts"):
+            return False
+        try:
+            irq_sum = 0
+            hid_keywords = ("i8042", "keyboard", "mouse", "hid", "elan", "synaptics", "touchpad", "trackpoint")
+            with open("/proc/interrupts", "r", encoding="utf-8", errors="ignore") as f:
+                for line in f:
+                    lower = line.lower()
+                    if not any(kw in lower for kw in hid_keywords):
+                        continue
+                    parts = line.split(":", 1)
+                    if len(parts) != 2:
+                        continue
+                    for tok in parts[1].split():
+                        if tok.isdigit():
+                            irq_sum += int(tok)
+                        else:
+                            break
+            if irq_sum == 0:
+                return False
+            if self._hid_prev_irq_sum is None:
+                self._hid_prev_irq_sum = irq_sum
+                return False
+            if irq_sum > self._hid_prev_irq_sum:
+                self._hid_prev_irq_sum = irq_sum
+                return True
+            return False
+        except Exception:
+            return False
+
+    def query_native_idle(self) -> Optional[Tuple[float, str]]:
+        if sys.platform == "win32":
+            return self._probe_windows()
+        if sys.platform == "darwin":
+            return self._probe_macos()
+        if sys.platform.startswith("linux"):
+            res = self._probe_linux_x11()
+            if res is not None:
+                return res
+            return self._probe_linux_dbus()
+        return None
+
+
 @dataclass
 class GovernorTelemetry:
     state: str
@@ -50,6 +305,7 @@ class GovernorTelemetry:
     can_compress: bool
     reason: str
     simulation_override: Optional[str] = None
+    idle_source: str = "app_activity"
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -62,16 +318,17 @@ class GovernorTelemetry:
             "can_compress": self.can_compress,
             "reason": self.reason,
             "simulation_override": self.simulation_override,
+            "idle_source": self.idle_source,
         }
 
 
 class ResourceAndIdleGovernor:
     """
-    Детектор системного простоя и загрузки ЦП (раздел 2 `04_LIVE_ENGINE_AND_COLD_FIRST_SCHEDULER.md`).
+    Детектор системного простоя и загрузки ЦП (раздел 2 `04_LIVE_COMPRESSION_ENGINE_AND_IDLE_SCHEDULER.md`).
     Жесткое условие работы:
         CPU_total < 50.0% (safety ceiling 45.0%, hysteresis entry <= 42.0%)
         AND User_Idle >= 900.0s (15 минут).
-    Поддерживает также инъекцию/симуляцию метрик для тестирования и демонстрации в UI.
+    Поддерживает реальный кроссплатформенный опрос ОС + события UI/CLI, а также симуляцию метрик.
     """
 
     def __init__(
@@ -87,12 +344,20 @@ class ResourceAndIdleGovernor:
         self.required_idle_sec = required_idle_sec
 
         self._lock = threading.Lock()
-        self._state = GOV_STATE_MONITORING
+        self._state = GOV_STATE_PAUSED_USER_ACTIVE
         self._ema_cpu: float = 12.0
         self._simulated_cpu_pct: Optional[float] = None
         self._simulated_idle_sec: Optional[float] = None
-        self._last_input_ts: float = time.time() - 960.0  # По умолчанию считаем сессию неактивной >= 16 мин в headless-среде
+        # Начинаем с момента запуска (idle = 0 c), чтобы активный пользователь не получал
+        # ложный статус ACTIVE_COMPRESSING до реального простоя >= 15 минут.
+        self._last_input_ts: float = time.monotonic()
+        self._last_idle_source: str = "app_activity"
+        self._last_native_idle_sec: Optional[float] = None
+        self._os_probe = _OsIdleProbe()
         psutil.cpu_percent(interval=None)
+
+    def close(self) -> None:
+        self._os_probe.close()
 
     def set_simulation_metrics(
         self,
@@ -104,11 +369,14 @@ class ResourceAndIdleGovernor:
             self._simulated_idle_sec = idle_sec
         return self.evaluate()
 
-    def notify_user_activity(self) -> GovernorTelemetry:
-        """Вызывается при любом событии ввода пользователя (мышь/клавиатура)."""
+    def notify_user_activity(self, source: str = "app_activity") -> GovernorTelemetry:
+        """Вызывается при любом событии ввода пользователя (мышь/клавиатура/UI)."""
         with self._lock:
-            self._last_input_ts = time.time()
-            self._simulated_idle_sec = 0.0
+            self._last_input_ts = time.monotonic()
+            self._last_idle_source = source
+            # Сбрасываем ручную фиксацию idle-симуляции, чтобы таймер простоя естественно
+            # отсчитывал с 0 с до 900 с, а не залипал навечно на 0.0.
+            self._simulated_idle_sec = None
             self._state = GOV_STATE_PAUSED_USER_ACTIVE
         return self.evaluate()
 
@@ -120,15 +388,37 @@ class ResourceAndIdleGovernor:
         self._ema_cpu = alpha * raw + (1.0 - alpha) * self._ema_cpu
         return self._ema_cpu
 
-    def _probe_os_idle_sec(self) -> float:
+    def _probe_os_idle_sec(self) -> Tuple[float, str]:
         if self._simulated_idle_sec is not None:
-            return float(self._simulated_idle_sec)
-        return max(0.0, time.time() - self._last_input_ts)
+            return (float(self._simulated_idle_sec), "simulation")
+
+        now_mono = time.monotonic()
+        if self._os_probe.poll_hid_interrupt_activity():
+            self._last_input_ts = now_mono
+            self._last_idle_source = "linux_hid_irq"
+
+        app_idle_sec = max(0.0, now_mono - self._last_input_ts)
+        native_probe = self._os_probe.query_native_idle()
+        if native_probe is not None:
+            native_idle_sec, native_src = native_probe
+            if (
+                self._last_native_idle_sec is not None
+                and native_idle_sec + 1.0 < self._last_native_idle_sec
+            ):
+                self._last_input_ts = now_mono - native_idle_sec
+                app_idle_sec = max(0.0, native_idle_sec)
+            self._last_native_idle_sec = native_idle_sec
+
+            if native_idle_sec <= app_idle_sec:
+                return (native_idle_sec, native_src)
+            return (app_idle_sec, self._last_idle_source)
+
+        return (app_idle_sec, self._last_idle_source)
 
     def evaluate(self) -> GovernorTelemetry:
         with self._lock:
             cpu_pct = self._probe_os_cpu_pct()
-            idle_sec = self._probe_os_idle_sec()
+            idle_sec, idle_source = self._probe_os_idle_sec()
             sim_tag = (
                 "active_override"
                 if (self._simulated_cpu_pct is not None or self._simulated_idle_sec is not None)
@@ -149,6 +439,7 @@ class ResourceAndIdleGovernor:
                         f"Пользователь активен (простой {idle_sec:.0f} с < {self.required_idle_sec:.0f} с [15 мин])"
                     ),
                     simulation_override=sim_tag,
+                    idle_source=idle_source,
                 )
 
             # Проверяем верхний предел ЦП (safety ceiling 45% / hard limit 50%)
@@ -167,6 +458,7 @@ class ResourceAndIdleGovernor:
                             f"Загрузка ЦП превысила порог ({cpu_pct:.1f}% >= {self.cpu_safety_ceiling_pct:.1f}%)"
                         ),
                         simulation_override=sim_tag,
+                        idle_source=idle_source,
                     )
             else:
                 # Для входа из состояния паузы требуется гистерезис <= 42.0% (или < 45% при первичном старте)
@@ -189,6 +481,7 @@ class ResourceAndIdleGovernor:
                             f"Ожидание снижения загрузки ЦП ({cpu_pct:.1f}% >= порога {entry_limit:.1f}%)"
                         ),
                         simulation_override=sim_tag,
+                        idle_source=idle_source,
                     )
 
             self._state = GOV_STATE_ACTIVE_COMPRESSING
@@ -204,6 +497,7 @@ class ResourceAndIdleGovernor:
                     f"Разрешено: ЦП {cpu_pct:.1f}% < 50% и простой {idle_sec / 60.0:.1f} мин >= 15 мин"
                 ),
                 simulation_override=sim_tag,
+                idle_source=idle_source,
             )
 
 
