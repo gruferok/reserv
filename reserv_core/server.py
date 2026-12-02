@@ -332,6 +332,11 @@ class ForceCompressRequest(BaseModel):
     force_compress: bool
 
 
+class ForceCompressByIdRequest(BaseModel):
+    task_id: str = Field(..., min_length=1)
+    force_compress: bool
+
+
 class InspectArchiveRequest(BaseModel):
     archive_path: str
     password: Optional[str] = None
@@ -374,7 +379,11 @@ class AnalyzePreviewRequest(BaseModel):
 @app.get("/", response_class=HTMLResponse)
 async def serve_ui() -> Any:
     if os.path.isfile(UI_HTML_PATH):
-        return FileResponse(UI_HTML_PATH, media_type="text/html")
+        return FileResponse(
+            UI_HTML_PATH,
+            media_type="text/html",
+            headers={"Cache-Control": "no-store"},
+        )
     return HTMLResponse("<h1>RESERV Engine API is running</h1>")
 
 
@@ -386,6 +395,7 @@ def _collect_system_overview_sync() -> Dict[str, Any]:
     gov = global_governor.evaluate()
     return {
         "status": "ok",
+        "api_features": ["force_compress_lever", "activity_probe_v2", "fast_refresh"],
         "workspace_paths": demo_paths,
         "governor": gov.to_dict(),
         "canonical_chains": CANONICAL_CHAINS,
@@ -532,7 +542,14 @@ async def update_task(task_id: str, req: UpdateTaskRequest) -> Dict[str, Any]:
     return {"task": updated}
 
 
+@app.post("/api/v1/tasks/force-compress")
+async def set_task_force_compress_by_body(req: ForceCompressByIdRequest) -> Dict[str, Any]:
+    updated = await asyncio.to_thread(_apply_force_compress_sync, req.task_id, req.force_compress)
+    return {"task": updated}
+
+
 @app.post("/api/v1/tasks/{task_id}/force-compress")
+@app.put("/api/v1/tasks/{task_id}/force-compress")
 async def set_task_force_compress(task_id: str, req: ForceCompressRequest) -> Dict[str, Any]:
     updated = await asyncio.to_thread(_apply_force_compress_sync, task_id, req.force_compress)
     return {"task": updated}

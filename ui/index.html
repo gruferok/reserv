@@ -1797,6 +1797,7 @@
       refreshPromise: null,
       lastLiveBatchCounts: {},
       wsSyncTimer: null,
+      staleBackendWarned: false,
     };
 
     const IDLE_SOURCE_LABELS = {
@@ -1896,7 +1897,9 @@
           data = await res.json();
         } catch (_) {}
         if (!res.ok) {
-          throw new Error(data.detail || `Ошибка сервера (${res.status})`);
+          const err = new Error(data.detail || `Ошибка сервера (${res.status})`);
+          err.status = res.status;
+          throw err;
         }
         return data;
       } catch (err) {
@@ -2038,6 +2041,11 @@
         apiCall('/api/v1/tasks'),
       ]);
       state.systemOverview = overviewData;
+      const apiFeatures = Array.isArray(overviewData?.api_features) ? overviewData.api_features : [];
+      if (!apiFeatures.includes('force_compress_lever') && !state.staleBackendWarned) {
+        state.staleBackendWarned = true;
+        showToast('Запущена устаревшая версия сервера бэкенда без поддержки рычага сжатия. Перезапустите «reserv serve».', 'err');
+      }
       renderGovernorHeader(state.systemOverview.governor);
 
       const wp = state.systemOverview.workspace_paths || {};
@@ -2320,13 +2328,43 @@
     async function toggleTaskForceCompress(taskId, enabled, inputEl) {
       if (!taskId) return;
       const targetChecked = Boolean(enabled);
+      const encodedId = encodeURIComponent(taskId);
       if (inputEl) inputEl.disabled = true;
       try {
-        const res = await apiCall(`/api/v1/tasks/${taskId}/force-compress`, {
-          method: 'POST',
-          body: JSON.stringify({ force_compress: targetChecked }),
-        });
-        const updatedTask = res.task;
+        let res;
+        try {
+          res = await apiCall(`/api/v1/tasks/${encodedId}/force-compress`, {
+            method: 'POST',
+            body: JSON.stringify({ force_compress: targetChecked }),
+          });
+        } catch (primaryErr) {
+          if (primaryErr?.status !== 404) throw primaryErr;
+          try {
+            res = await apiCall('/api/v1/tasks/force-compress', {
+              method: 'POST',
+              body: JSON.stringify({ task_id: taskId, force_compress: targetChecked }),
+            });
+          } catch (bodyErr) {
+            if (bodyErr?.status !== 404) throw bodyErr;
+            let patchRes;
+            try {
+              patchRes = await apiCall(`/api/v1/tasks/${encodedId}`, {
+                method: 'PATCH',
+                body: JSON.stringify({ force_compress: targetChecked }),
+              });
+            } catch (patchErr) {
+              if (patchErr?.status === 404) {
+                throw new Error('Маршрут /force-compress не найден (404). Перезапустите сервер «reserv serve», чтобы применить изменения бэкенда.');
+              }
+              throw patchErr;
+            }
+            if (!patchRes?.task || typeof patchRes.task.force_compress !== 'boolean') {
+              throw new Error('Сервер бэкенда запущен со старым кодом и не поддерживает рычаг сжатия. Перезапустите «reserv serve».');
+            }
+            res = patchRes;
+          }
+        }
+        const updatedTask = res?.task;
         if (updatedTask) {
           const idx = state.tasks.findIndex((t) => t.id === taskId);
           if (idx >= 0) state.tasks[idx] = updatedTask;
@@ -2344,7 +2382,10 @@
           await loadColdQueue(taskId);
         }
       } catch (e) {
-        if (inputEl) inputEl.checked = !targetChecked;
+        if (inputEl) {
+          inputEl.checked = !targetChecked;
+          inputEl.setAttribute('aria-checked', !targetChecked ? 'true' : 'false');
+        }
         showToast(`Ошибка переключения режима: ${e.message}`, 'err');
       } finally {
         if (inputEl) inputEl.disabled = false;

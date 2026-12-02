@@ -1527,6 +1527,19 @@ def test_force_compress_lever_bypasses_and_restores_governor_conditions(tmp_path
         assert out_rsvx.is_file()
         assert st.get_task(tid)["force_compress"] is True
 
+        # Проверяем наличие маркера возможностей в system/overview и работу альтернативных маршрутов
+        ov_resp = client.get("/api/v1/system/overview")
+        assert ov_resp.status_code == 200
+        assert "force_compress_lever" in (ov_resp.json().get("api_features") or [])
+
+        # Выключаем рычаг через PUT и снова включаем через POST /api/v1/tasks/force-compress
+        put_off = client.put(f"/api/v1/tasks/{tid}/force-compress", json={"force_compress": False})
+        assert put_off.status_code == 200
+        assert put_off.json()["task"]["force_compress"] is False
+
+        body_on = client.post("/api/v1/tasks/force-compress", json={"task_id": tid, "force_compress": True})
+        assert body_on.status_code == 200
+        assert body_on.json()["task"]["force_compress"] is True
         # Выключаем рычаг — возвращаемся к обычным условиям Governor
         off_resp = client.patch(f"/api/v1/tasks/{tid}", json={"force_compress": False})
         assert off_resp.status_code == 200
