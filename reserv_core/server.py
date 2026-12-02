@@ -66,6 +66,8 @@ _PROGRESS_DETAIL_FIELDS = {
     "total_frames",
     "unpacked_frames",
     "restored_files",
+    "clean_dirs",
+    "total_dirs",
 }
 
 
@@ -208,6 +210,7 @@ def _on_live_state_change(tid: str, snapshot: Dict[str, Any]) -> None:
 
 def _get_or_create_live_session(task_dict: Dict[str, Any]) -> LiveCompressionSession:
     tid = task_dict["id"]
+    force_flag = bool(task_dict.get("force_compress", False))
     if tid not in live_sessions:
         pwd = storage.get_internal_password(tid)
         cipher_map = {
@@ -223,12 +226,15 @@ def _get_or_create_live_session(task_dict: Dict[str, Any]) -> LiveCompressionSes
             aead_cipher=cipher_map.get(task_dict.get("aead_cipher", ""), CIPHER_XCHACHA20_POLY1305),
             solid_frame_size_mb=int(task_dict.get("solid_block_size_mb", 16)),
             governor=global_governor,
+            force_bypass_governor=force_flag,
             on_state_change=lambda snap: _on_live_state_change(tid, snap),
             on_progress=lambda phase, fraction, details: _task_progress_callback(
                 tid, phase, fraction, details
             ),
         )
         live_sessions[tid] = sess
+    else:
+        live_sessions[tid].force_bypass_governor = force_flag
     return live_sessions[tid]
 
 
@@ -306,6 +312,7 @@ class CreateTaskRequest(BaseModel):
     solid_block_size_mb: int = 16
     cpu_limit_pct: float = 50.0
     idle_min_seconds: int = 900
+    force_compress: bool = False
 
 
 class UpdateTaskRequest(BaseModel):
@@ -318,6 +325,11 @@ class UpdateTaskRequest(BaseModel):
     solid_block_size_mb: Optional[int] = None
     cpu_limit_pct: Optional[float] = None
     idle_min_seconds: Optional[int] = None
+    force_compress: Optional[bool] = None
+
+
+class ForceCompressRequest(BaseModel):
+    force_compress: bool
 
 
 class InspectArchiveRequest(BaseModel):
@@ -418,6 +430,53 @@ async def list_tasks(include_live_status: bool = Query(False)) -> Dict[str, Any]
     return {"tasks": tasks}
 
 
+def _apply_force_compress_sync(task_id: str, enabled: bool) -> Dict[str, Any]:
+    existing = storage.get_task(task_id)
+    if not existing:
+        raise HTTPException(status_code=404, detail="Задача не найдена")
+    updated = storage.update_task(task_id, {"force_compress": bool(enabled)})
+    assert updated is not None
+    if updated["task_mode"] == "LIVE_CONTINUOUS":
+        sess = _get_or_create_live_session(updated)
+        sess.set_force_bypass_governor(bool(enabled))
+        with sess.queue._lock:
+            total_d = len(sess.queue.nodes_by_id)
+            dirty_d = sum(1 for n in sess.queue.nodes_by_id.values() if n.dirty_count > 0)
+            clean_d = max(0, total_d - dirty_d)
+            has_pending = dirty_d > 0 or sess.queue.pending_tombstone_sync
+        if enabled:
+            if updated["status"] != "ACTIVE_MONITORING":
+                updated = storage.update_task(task_id, {"status": "ACTIVE_MONITORING"}) or updated
+            if has_pending:
+                _publish_task_progress(
+                    task_id,
+                    "compressing",
+                    (clean_d / total_d) if total_d > 0 else 0.0,
+                    {"clean_dirs": clean_d, "total_dirs": total_d},
+                    status="RUNNING",
+                )
+            else:
+                _publish_task_progress(
+                    task_id,
+                    "completed",
+                    1.0,
+                    {"clean_dirs": total_d, "total_dirs": total_d},
+                    status="COMPLETED",
+                )
+            sess.start_background_worker(poll_interval_sec=1.5)
+        else:
+            if updated["status"] == "ACTIVE_MONITORING" and has_pending and not global_governor.evaluate().can_compress:
+                _publish_task_progress(
+                    task_id,
+                    "waiting",
+                    (clean_d / total_d) if total_d > 0 else 0.0,
+                    {"clean_dirs": clean_d, "total_dirs": total_d},
+                    status="WAITING",
+                )
+        updated["live_status"] = sess.get_summary()
+    return updated
+
+
 @app.post("/api/v1/tasks")
 async def create_task(req: CreateTaskRequest) -> Dict[str, Any]:
     _ensure_unique_archive_path(req.output_archive_path)
@@ -434,16 +493,23 @@ async def create_task(req: CreateTaskRequest) -> Dict[str, Any]:
         solid_block_size_mb=req.solid_block_size_mb,
         cpu_limit_pct=req.cpu_limit_pct,
         idle_min_seconds=req.idle_min_seconds,
+        force_compress=req.force_compress,
     )
     if task["task_mode"] == "LIVE_CONTINUOUS":
-        sess = _get_or_create_live_session(task)
-        task["live_status"] = sess.get_status()
+        if task["force_compress"]:
+            task = await asyncio.to_thread(_apply_force_compress_sync, task["id"], True)
+        else:
+            sess = await asyncio.to_thread(_get_or_create_live_session, task)
+            task["live_status"] = sess.get_status()
     return {"task": task}
 
 
 @app.patch("/api/v1/tasks/{task_id}")
 async def update_task(task_id: str, req: UpdateTaskRequest) -> Dict[str, Any]:
     updates = {k: v for k, v in req.model_dump().items() if v is not None}
+    if set(updates.keys()) == {"force_compress"}:
+        updated = await asyncio.to_thread(_apply_force_compress_sync, task_id, bool(updates["force_compress"]))
+        return {"task": updated}
     if _is_task_run_active(task_id):
         raise HTTPException(status_code=409, detail="Нельзя изменить задачу во время текущего шага")
     if "output_archive_path" in updates:
@@ -452,14 +518,23 @@ async def update_task(task_id: str, req: UpdateTaskRequest) -> Dict[str, Any]:
         for sp in updates["source_paths"]:
             if not os.path.exists(os.path.abspath(sp)):
                 raise HTTPException(status_code=400, detail=f"Исходный путь не существует: {sp}")
+    force_val = updates.pop("force_compress", None)
     updated = storage.update_task(task_id, updates)
     if not updated:
         raise HTTPException(status_code=404, detail="Задача не найдена")
     if task_id in live_sessions:
         await asyncio.to_thread(live_sessions[task_id].stop_background_worker, None)
         live_sessions.pop(task_id, None)
-    if updated["task_mode"] == "LIVE_CONTINUOUS":
+    if force_val is not None:
+        updated = await asyncio.to_thread(_apply_force_compress_sync, task_id, bool(force_val))
+    elif updated["task_mode"] == "LIVE_CONTINUOUS":
         updated["live_status"] = _get_or_create_live_session(updated).get_status()
+    return {"task": updated}
+
+
+@app.post("/api/v1/tasks/{task_id}/force-compress")
+async def set_task_force_compress(task_id: str, req: ForceCompressRequest) -> Dict[str, Any]:
+    updated = await asyncio.to_thread(_apply_force_compress_sync, task_id, req.force_compress)
     return {"task": updated}
 
 
@@ -545,11 +620,18 @@ async def start_task(task_id: str) -> Dict[str, Any]:
                 storage.update_task(task_id, {"status": "ERROR"})
                 raise HTTPException(status_code=500, detail=str(e))
         else:
-            sess = _get_or_create_live_session(task)
-            _publish_task_progress(task_id, "waiting", 0.0, status="WAITING")
+            force_flag = bool(task.get("force_compress", False))
+            sess = await asyncio.to_thread(_get_or_create_live_session, task)
+            sess.set_force_bypass_governor(force_flag)
+            _publish_task_progress(
+                task_id,
+                "compressing" if force_flag else "waiting",
+                0.0,
+                status="RUNNING" if force_flag else "WAITING",
+            )
             sess.start_background_worker(poll_interval_sec=1.5)
             step_res = await asyncio.to_thread(
-                sess.step_compress_coldest_folder, force_bypass_governor=False
+                sess.step_compress_coldest_folder, force_bypass_governor=force_flag
             )
             if sess.last_backup_stats:
                 storage.update_task(
@@ -598,8 +680,15 @@ async def resume_task(task_id: str) -> Dict[str, Any]:
     status_target = "ACTIVE_MONITORING" if task["task_mode"] == "LIVE_CONTINUOUS" else "IDLE"
     updated = storage.update_task(task_id, {"status": status_target})
     if updated and updated["task_mode"] == "LIVE_CONTINUOUS":
-        sess = _get_or_create_live_session(updated)
-        _publish_task_progress(task_id, "waiting", 0.0, status="WAITING")
+        force_flag = bool(updated.get("force_compress", False))
+        sess = await asyncio.to_thread(_get_or_create_live_session, updated)
+        sess.set_force_bypass_governor(force_flag)
+        _publish_task_progress(
+            task_id,
+            "compressing" if force_flag else "waiting",
+            0.0,
+            status="RUNNING" if force_flag else "WAITING",
+        )
         sess.start_background_worker(poll_interval_sec=1.5)
         updated["live_status"] = sess.get_status()
     return {"task": updated}
@@ -639,11 +728,17 @@ async def step_compress_coldest(
     if not _reserve_task_run(task_id):
         raise HTTPException(status_code=409, detail="Задача уже выполняется")
     try:
-        sess = _get_or_create_live_session(task)
-        _publish_task_progress(task_id, "waiting", 0.0, status="WAITING")
+        effective_force = bool(force_bypass_governor or task.get("force_compress", False))
+        sess = await asyncio.to_thread(_get_or_create_live_session, task)
+        _publish_task_progress(
+            task_id,
+            "compressing" if effective_force else "waiting",
+            0.0,
+            status="RUNNING" if effective_force else "WAITING",
+        )
         res = await asyncio.to_thread(
             sess.step_compress_coldest_folder,
-            force_bypass_governor=force_bypass_governor,
+            force_bypass_governor=effective_force,
         )
         if sess.last_backup_stats:
             storage.update_task(
@@ -651,7 +746,9 @@ async def step_compress_coldest(
                 {"status": "ACTIVE_MONITORING", "last_stats": sess.last_backup_stats.to_dict()},
             )
             if res.get("executed"):
-                _publish_task_progress(task_id, "completed", 1.0, status="COMPLETED")
+                cold_q = res.get("cold_queue") or []
+                if all(int(d.get("dirty_count", 0)) == 0 for d in cold_q):
+                    _publish_task_progress(task_id, "completed", 1.0, status="COMPLETED")
         return res
     finally:
         _release_task_run(task_id)

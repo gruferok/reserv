@@ -65,6 +65,7 @@ class TaskStorage:
                     solid_block_size_mb INTEGER NOT NULL DEFAULT 16,
                     cpu_limit_pct REAL NOT NULL DEFAULT 50.0,
                     idle_min_seconds INTEGER NOT NULL DEFAULT 900,
+                    force_compress INTEGER NOT NULL DEFAULT 0,
                     status TEXT NOT NULL DEFAULT 'IDLE',
                     last_stats_json TEXT,
                     created_at_utc INTEGER NOT NULL,
@@ -97,6 +98,14 @@ class TaskStorage:
                 );
                 """
             )
+            cols = {
+                row["name"]
+                for row in conn.execute("PRAGMA table_info(tasks)").fetchall()
+            }
+            if "force_compress" not in cols:
+                conn.execute(
+                    "ALTER TABLE tasks ADD COLUMN force_compress INTEGER NOT NULL DEFAULT 0"
+                )
         if os.name != "nt" and os.path.isfile(self.db_path):
             try:
                 os.chmod(self.db_path, 0o600)
@@ -126,6 +135,7 @@ class TaskStorage:
         solid_block_size_mb: int = 16,
         cpu_limit_pct: float = 50.0,
         idle_min_seconds: int = 900,
+        force_compress: bool = False,
         task_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         tid = task_id or str(uuid.uuid4())
@@ -141,9 +151,9 @@ class TaskStorage:
                 INSERT INTO tasks (
                     id, name, task_mode, source_paths_json, output_archive_path,
                     has_password, password_secret, aead_cipher, solid_block_size_mb,
-                    cpu_limit_pct, idle_min_seconds, status, last_stats_json,
+                    cpu_limit_pct, idle_min_seconds, force_compress, status, last_stats_json,
                     created_at_utc, updated_at_utc
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'IDLE', NULL, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'IDLE', NULL, ?, ?)
                 """,
                 (
                     tid,
@@ -157,6 +167,7 @@ class TaskStorage:
                     solid_block_size_mb,
                     cpu_limit_pct,
                     idle_min_seconds,
+                    1 if force_compress else 0,
                     now_ms,
                     now_ms,
                 ),
@@ -178,6 +189,7 @@ class TaskStorage:
             "solid_block_size_mb",
             "cpu_limit_pct",
             "idle_min_seconds",
+            "force_compress",
             "status",
             "last_stats",
         }
@@ -201,6 +213,9 @@ class TaskStorage:
                 params.append(1 if v else 0)
                 fields_sql.append("password_secret = ?")
                 params.append(v if v else None)
+            elif k == "force_compress":
+                fields_sql.append("force_compress = ?")
+                params.append(1 if v else 0)
             elif k == "last_stats":
                 fields_sql.append("last_stats_json = ?")
                 params.append(json.dumps(v) if v is not None else None)
@@ -345,6 +360,7 @@ class TaskStorage:
         d = dict(row)
         d["source_paths"] = json.loads(d.pop("source_paths_json") or "[]")
         d["has_password"] = bool(d["has_password"])
+        d["force_compress"] = bool(d.get("force_compress", 0))
         d.pop("password_secret", None)
         stats_raw = d.pop("last_stats_json", None)
         d["last_stats"] = json.loads(stats_raw) if stats_raw else None

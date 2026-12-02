@@ -1040,6 +1040,107 @@
       cursor: pointer;
     }
 
+    /* Physical Lever / Toggle Switch for Forced Compression */
+    .task-lever-row {
+      margin-top: 10px;
+      padding: 9px 12px;
+      border-radius: var(--radius-md);
+      border: 1px solid var(--border);
+      background: var(--bg-input);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      transition: border-color 0.15s ease, background 0.15s ease;
+    }
+
+    .task-lever-row[hidden] {
+      display: none;
+    }
+
+    .task-lever-row.active {
+      border-color: rgba(16, 185, 129, 0.45);
+      background: rgba(16, 185, 129, 0.08);
+    }
+
+    .lever-switch {
+      display: inline-flex;
+      align-items: center;
+      gap: 11px;
+      cursor: pointer;
+      user-select: none;
+    }
+
+    .lever-input {
+      position: absolute;
+      opacity: 0;
+      width: 1px;
+      height: 1px;
+      pointer-events: none;
+    }
+
+    .lever-track {
+      position: relative;
+      width: 44px;
+      height: 24px;
+      border-radius: 999px;
+      background: #1e293b;
+      border: 1px solid var(--border-strong);
+      flex-shrink: 0;
+      transition: background 0.18s ease, border-color 0.18s ease;
+    }
+
+    .lever-thumb {
+      position: absolute;
+      top: 2px;
+      left: 2px;
+      width: 18px;
+      height: 18px;
+      border-radius: 50%;
+      background: #cbd5e1;
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.45);
+      transition: transform 0.18s ease, background 0.18s ease;
+    }
+
+    .lever-input:checked + .lever-track {
+      background: #059669;
+      border-color: var(--success);
+    }
+
+    .lever-input:checked + .lever-track .lever-thumb {
+      transform: translateX(20px);
+      background: #ffffff;
+    }
+
+    .lever-input:focus-visible + .lever-track {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+
+    .lever-input:disabled + .lever-track {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+
+    .lever-text {
+      display: flex;
+      flex-direction: column;
+      gap: 1px;
+      font-size: 12.5px;
+      color: var(--text-primary);
+      line-height: 1.35;
+    }
+
+    .lever-hint {
+      font-size: 11.5px;
+      color: var(--text-secondary);
+    }
+
+    .task-lever-row.active .lever-hint {
+      color: #6ee7b7;
+    }
+
     @media (max-width: 1024px) {
       .app-shell {
         grid-template-columns: 1fr;
@@ -1223,7 +1324,7 @@
                   <input type="text" id="new-task-out" required />
                 </div>
 
-                <div class="form-grid" style="margin-bottom:16px;">
+                <div class="form-grid" style="margin-bottom:14px;">
                   <div class="form-group">
                     <label for="new-task-pass">Пароль (Argon2id + AEAD)</label>
                     <input type="password" id="new-task-pass" placeholder="Необязательно — пусто без шифрования" />
@@ -1235,6 +1336,17 @@
                       <option value="AES256_GCM">AES-256-GCM (AES-NI)</option>
                     </select>
                   </div>
+                </div>
+
+                <div class="task-lever-row" id="new-task-force-group" hidden style="margin-top:0; margin-bottom:14px;">
+                  <label class="lever-switch" for="new-task-force-compress">
+                    <input type="checkbox" id="new-task-force-compress" class="lever-input" role="switch" aria-checked="false" />
+                    <span class="lever-track" aria-hidden="true"><span class="lever-thumb"></span></span>
+                    <span class="lever-text">
+                      <strong>Принудительно запустить без ожидания условий</strong>
+                      <span class="lever-hint">Игнорировать ожидание простоя 15 мин и порога ЦП сразу после создания</span>
+                    </span>
+                  </label>
                 </div>
 
                 <div class="btn-row" style="justify-content:space-between;">
@@ -1355,6 +1467,17 @@
                 <input type="checkbox" id="gov-track-browser-activity" checked />
                 <span>Отслеживать ввод в браузере (мышь / клавиатура)</span>
               </label>
+
+              <div class="task-lever-row" id="live-force-compress-row" style="margin-top:0; margin-bottom:14px;">
+                <label class="lever-switch" for="live-force-compress-toggle">
+                  <input type="checkbox" id="live-force-compress-toggle" class="lever-input" role="switch" data-action="toggle-force-active-live" aria-checked="false" />
+                  <span class="lever-track" aria-hidden="true"><span class="lever-thumb"></span></span>
+                  <span class="lever-text">
+                    <strong>Принудительное сжатие (без ожидания условий)</strong>
+                    <span class="lever-hint" id="live-force-compress-hint">Выкл — ожидание условий (ЦП &lt; 50% и простой &ge; 15 мин)</span>
+                  </span>
+                </label>
+              </div>
 
               <div class="btn-row">
                 <button class="btn btn-success btn-sm" type="button" data-sim-gov="eligible">Разрешить (ЦП 18.5%, 16 мин)</button>
@@ -1672,6 +1795,8 @@
       browserActivityTracking: true,
       lastActivitySentAt: 0,
       refreshPromise: null,
+      lastLiveBatchCounts: {},
+      wsSyncTimer: null,
     };
 
     const IDLE_SOURCE_LABELS = {
@@ -1881,12 +2006,21 @@
         .catch(() => {});
     }
 
+    function syncNewTaskForceVisibility() {
+      const modeEl = document.getElementById('new-task-mode');
+      const grp = document.getElementById('new-task-force-group');
+      if (modeEl && grp) {
+        grp.hidden = modeEl.value !== 'LIVE_CONTINUOUS';
+      }
+    }
+
     function fillPresetCorpus() {
       const wp = state.systemOverview?.workspace_paths || {};
       document.getElementById('new-task-name').value = 'Архив гетерогенного корпуса (One-Shot Max)';
       document.getElementById('new-task-mode').value = 'ONE_SHOT_MAX';
       if (wp.corpus_dir) document.getElementById('new-task-src').value = wp.corpus_dir;
       if (wp.archives_dir) document.getElementById('new-task-out').value = `${wp.archives_dir}/custom_corpus_backup.rsvx`;
+      syncNewTaskForceVisibility();
     }
 
     function fillPresetLive20() {
@@ -1895,6 +2029,7 @@
       document.getElementById('new-task-mode').value = 'LIVE_CONTINUOUS';
       if (wp.live_root_dir) document.getElementById('new-task-src').value = wp.live_root_dir;
       if (wp.archives_dir) document.getElementById('new-task-out').value = `${wp.archives_dir}/custom_live_20.rsvx`;
+      syncNewTaskForceVisibility();
     }
 
     async function loadOverviewAndTasks() {
@@ -1962,7 +2097,28 @@
         document.getElementById('inspect-archive-path').value = oneShotTask.output_archive_path;
       }
 
+      renderLiveForceControl();
       renderTasksList();
+    }
+
+    function renderLiveForceControl() {
+      const row = document.getElementById('live-force-compress-row');
+      const toggle = document.getElementById('live-force-compress-toggle');
+      const hint = document.getElementById('live-force-compress-hint');
+      if (!row || !toggle || !hint) return;
+      const task = state.tasks.find((t) => t.id === state.activeLiveTaskId);
+      if (!task || task.task_mode !== 'LIVE_CONTINUOUS') {
+        row.hidden = true;
+        return;
+      }
+      row.hidden = false;
+      const isForced = Boolean(task.force_compress);
+      toggle.checked = isForced;
+      toggle.setAttribute('aria-checked', isForced ? 'true' : 'false');
+      row.classList.toggle('active', isForced);
+      hint.textContent = isForced
+        ? 'Вкл — условия Governor игнорируются, сжатие идёт немедленно'
+        : 'Выкл — ожидание условий (ЦП < 50% и простой ≥ 15 мин)';
     }
 
     function statusMeta(status) {
@@ -1997,6 +2153,7 @@
         const canPause = t.status === 'ACTIVE_MONITORING' || t.status === 'RUNNING';
         const canResume = t.status === 'PAUSED';
         const isLive = t.task_mode === 'LIVE_CONTINUOUS';
+        const isForced = Boolean(t.force_compress);
 
         const safeName = escapeHtml(t.name);
         const actionButtons = [
@@ -2009,6 +2166,28 @@
           `<button class="btn btn-sm" type="button" data-action="rename" data-task-id="${escapeHtml(t.id)}" aria-label="Переименовать: ${safeName}">Переименовать</button>`,
           `<button class="btn btn-danger btn-sm" type="button" data-action="delete" data-task-id="${escapeHtml(t.id)}" aria-label="Удалить: ${safeName}">Удалить</button>`,
         ].filter(Boolean).join('');
+
+        const leverHtml = isLive ? `
+          <div class="task-lever-row ${isForced ? 'active' : ''}">
+            <label class="lever-switch" title="При включении сжатие выполняется принудительно без ожидания простоя 15 мин и лимита ЦП; при выключении возвращается к условиям Governor">
+              <input
+                type="checkbox"
+                class="lever-input"
+                role="switch"
+                data-action="toggle-force"
+                data-task-id="${escapeHtml(t.id)}"
+                aria-label="Принудительное сжатие (без ожидания условий): ${safeName}"
+                aria-checked="${isForced ? 'true' : 'false'}"
+                ${isForced ? 'checked' : ''}
+              />
+              <span class="lever-track" aria-hidden="true"><span class="lever-thumb"></span></span>
+              <span class="lever-text">
+                <strong>Принудительное сжатие (без ожидания условий)</strong>
+                <span class="lever-hint">${isForced ? 'Вкл — условия Governor игнорируются, сжатие идёт сразу' : 'Выкл — ожидание условий (ЦП < 50% и простой ≥ 15 мин)'}</span>
+              </span>
+            </label>
+          </div>
+        ` : '';
 
         let statsHtml = '';
         if (st) {
@@ -2053,6 +2232,7 @@
                 <div class="task-name">${escapeHtml(t.name)}</div>
                 <div class="task-meta">
                   <span class="status-text ${sm.cls}">${escapeHtml(sm.label)}</span>
+                  ${isLive && isForced ? '<span class="meta-sep" aria-hidden="true">·</span><span class="status-text run">Принудительно</span>' : ''}
                   <span class="meta-sep" aria-hidden="true">·</span>
                   <span>${escapeHtml(modeText)}</span>
                   <span class="meta-sep" aria-hidden="true">·</span>
@@ -2066,6 +2246,8 @@
               </div>
               <div class="btn-row">${actionButtons}</div>
             </div>
+
+            ${leverHtml}
 
             <div class="task-progress" id="task-progress-${escapeHtml(t.id)}" role="status" aria-live="polite" hidden>
               <div class="task-progress-header">
@@ -2117,6 +2299,9 @@
         const percent = Math.round(fraction * 100);
         const details = progress.details || {};
         const counts = [];
+        if (Number.isFinite(details.clean_dirs) && Number.isFinite(details.total_dirs)) {
+          counts.push(`Папки: ${details.clean_dirs}/${details.total_dirs}`);
+        }
         if (Number.isFinite(details.analyzed_files) && Number.isFinite(details.total_files)) {
           counts.push(`Файлы: ${details.analyzed_files}/${details.total_files}`);
         } else if (Number.isFinite(details.discovered_files)) {
@@ -2132,6 +2317,40 @@
       }
     }
 
+    async function toggleTaskForceCompress(taskId, enabled, inputEl) {
+      if (!taskId) return;
+      const targetChecked = Boolean(enabled);
+      if (inputEl) inputEl.disabled = true;
+      try {
+        const res = await apiCall(`/api/v1/tasks/${taskId}/force-compress`, {
+          method: 'POST',
+          body: JSON.stringify({ force_compress: targetChecked }),
+        });
+        const updatedTask = res.task;
+        if (updatedTask) {
+          const idx = state.tasks.findIndex((t) => t.id === taskId);
+          if (idx >= 0) state.tasks[idx] = updatedTask;
+        }
+        renderTasksList();
+        renderLiveForceControl();
+        showToast(
+          targetChecked
+            ? 'Принудительное сжатие включено: условия Governor игнорируются'
+            : 'Принудительный режим отключен: возврат к условиям Governor',
+          'ok'
+        );
+        await loadOverviewAndTasks();
+        if (document.getElementById('tab-live').classList.contains('active') && state.activeLiveTaskId === taskId) {
+          await loadColdQueue(taskId);
+        }
+      } catch (e) {
+        if (inputEl) inputEl.checked = !targetChecked;
+        showToast(`Ошибка переключения режима: ${e.message}`, 'err');
+      } finally {
+        if (inputEl) inputEl.disabled = false;
+      }
+    }
+
     async function handleCreateTask(ev) {
       ev.preventDefault();
       const name = document.getElementById('new-task-name').value.trim();
@@ -2141,6 +2360,8 @@
       const password = document.getElementById('new-task-pass').value;
       const aead_cipher = document.getElementById('new-task-cipher').value;
       const solid_block_size_mb = parseInt(document.getElementById('new-task-solid').value, 10);
+      const forceEl = document.getElementById('new-task-force-compress');
+      const force_compress = task_mode === 'LIVE_CONTINUOUS' && Boolean(forceEl?.checked);
 
       if (!name || !src || !out) {
         showToast('Заполните название задачи, исходный путь и путь к архиву .rsvx', 'err');
@@ -2160,6 +2381,7 @@
               password: password || null,
               aead_cipher,
               solid_block_size_mb,
+              force_compress,
             }),
           });
           showToast(`Задача «${res.task.name}» создана`, 'ok');
@@ -2322,9 +2544,11 @@
 
     async function stepColdestFolder(btn) {
       if (!state.activeLiveTaskId) return;
+      const activeTask = state.tasks.find((t) => t.id === state.activeLiveTaskId);
+      const bypass = Boolean(activeTask && activeTask.force_compress);
       await withButtonBusy(btn, async () => {
         try {
-          const res = await apiCall(`/api/v1/tasks/${state.activeLiveTaskId}/step-coldest?force_bypass_governor=false`, {
+          const res = await apiCall(`/api/v1/tasks/${state.activeLiveTaskId}/step-coldest?force_bypass_governor=${bypass}`, {
             method: 'POST',
           });
           renderGovernorHeader(res.governor);
@@ -2674,6 +2898,32 @@
           if (msg.type === 'telemetry_tick') {
             if (msg.governor) renderGovernorHeader(msg.governor);
             if (msg.task_progress) renderTaskProgress(msg.task_progress);
+            if (msg.live_sessions) {
+              let batchChanged = false;
+              let activeLiveChanged = false;
+              for (const [tid, summ] of Object.entries(msg.live_sessions)) {
+                const prevCount = state.lastLiveBatchCounts[tid];
+                const curCount = Number(summ?.batches_completed || 0);
+                if (prevCount !== undefined && curCount !== prevCount) {
+                  batchChanged = true;
+                  if (tid === state.activeLiveTaskId) activeLiveChanged = true;
+                }
+                state.lastLiveBatchCounts[tid] = curCount;
+              }
+              if (batchChanged && !state.wsSyncTimer && !state.refreshPromise) {
+                state.wsSyncTimer = setTimeout(async () => {
+                  try {
+                    await loadOverviewAndTasks();
+                    if (activeLiveChanged && document.getElementById('tab-live').classList.contains('active') && state.activeLiveTaskId) {
+                      await loadColdQueue(state.activeLiveTaskId);
+                    }
+                  } catch (_) {
+                  } finally {
+                    state.wsSyncTimer = null;
+                  }
+                }, 400);
+              }
+            }
           }
         } catch (_) {}
       };
@@ -2800,8 +3050,25 @@
       }
     });
 
+    document.addEventListener('change', async (ev) => {
+      const target = ev.target;
+      if (!target) return;
+      if (target.dataset?.action === 'toggle-force') {
+        const tid = target.dataset.taskId;
+        target.setAttribute('aria-checked', target.checked ? 'true' : 'false');
+        await toggleTaskForceCompress(tid, target.checked, target);
+      } else if (target.dataset?.action === 'toggle-force-active-live') {
+        target.setAttribute('aria-checked', target.checked ? 'true' : 'false');
+        await toggleTaskForceCompress(state.activeLiveTaskId, target.checked, target);
+      } else if (target.id === 'new-task-force-compress') {
+        target.setAttribute('aria-checked', target.checked ? 'true' : 'false');
+      }
+    });
+
     window.addEventListener('DOMContentLoaded', async () => {
       document.getElementById('create-task-form').addEventListener('submit', handleCreateTask);
+      document.getElementById('new-task-mode').addEventListener('change', syncNewTaskForceVisibility);
+      syncNewTaskForceVisibility();
       document.getElementById('btn-preset-corpus').addEventListener('click', fillPresetCorpus);
       document.getElementById('btn-preset-live').addEventListener('click', fillPresetLive20);
       document.getElementById('btn-refresh-all').addEventListener('click', (ev) =>
@@ -2810,6 +3077,7 @@
 
       document.getElementById('live-task-select').addEventListener('change', (ev) => {
         state.activeLiveTaskId = ev.target.value;
+        renderLiveForceControl();
         loadColdQueue(state.activeLiveTaskId);
       });
       document.getElementById('btn-step-coldest').addEventListener('click', (ev) => stepColdestFolder(ev.currentTarget));

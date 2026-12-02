@@ -513,12 +513,12 @@ def test_live_compression_20_folders_cold_first_and_governor(tmp_path) -> None:
 
 
 def test_fastapi_server_endpoints(tmp_path, monkeypatch) -> None:
-    # TestClient без context manager не запускает startup lifespan. Явно выполняем
-    # штатный demo-bootstrap, чтобы тест не зависел от локального workspace_data.
-    db_file = tmp_path / "reserv_state.sqlite3"
-    test_storage = TaskStorage(str(db_file))
+    test_ws = tmp_path / "workspace_data"
+    test_db = test_ws / "reserv_state.sqlite3"
+    monkeypatch.setattr(server_module, "WORKSPACE_DATA_DIR", str(test_ws))
+    monkeypatch.setattr(server_module, "DB_PATH", str(test_db))
+    test_storage = TaskStorage(str(test_db))
     monkeypatch.setattr(server_module, "storage", test_storage)
-    monkeypatch.setattr(server_module, "WORKSPACE_DATA_DIR", str(tmp_path))
     monkeypatch.delenv("SKIP_BOOTSTRAP", raising=False)
     server_module._bootstrap_initial_demo_runs()
     client = TestClient(app)
@@ -1463,4 +1463,94 @@ def test_refresh_fast_path_skips_redundant_disk_init_and_walks(tmp_path, monkeyp
     assert r_tasks_full.status_code == 200
     live_t = next(t for t in r_tasks_full.json()["tasks"] if t["task_mode"] == "LIVE_CONTINUOUS")
     assert live_t["live_status"]["total_directories"] >= 80
+
+
+def test_force_compress_lever_bypasses_and_restores_governor_conditions(tmp_path, monkeypatch) -> None:
+    from reserv_core.live_engine import GOV_STATE_PAUSED_USER_ACTIVE
+
+    st = TaskStorage(str(tmp_path / "force_lever.sqlite3"))
+    monkeypatch.setattr(server_module, "storage", st)
+    monkeypatch.setattr(server_module, "live_sessions", {})
+    monkeypatch.setattr(server_module, "task_progress", {})
+    orig_probe_query = server_module.global_governor._os_probe.query_native_idle
+    orig_probe_hid = server_module.global_governor._os_probe.poll_hid_interrupt_activity
+    monkeypatch.setattr(server_module.global_governor._os_probe, "query_native_idle", lambda: None)
+    monkeypatch.setattr(server_module.global_governor._os_probe, "poll_hid_interrupt_activity", lambda: False)
+
+    live_dir = tmp_path / "live_src"
+    (live_dir / "cold_folder").mkdir(parents=True)
+    f1 = live_dir / "cold_folder" / "a.txt"
+    f1.write_text("Force lever test payload\n" * 40, encoding="utf-8")
+    out_rsvx = tmp_path / "force_out.rsvx"
+
+    try:
+        # Гарантируем, что условия Governor НЕ выполнены (пользователь активен)
+        tel = server_module.global_governor.notify_user_activity(source="test_force_lever")
+        assert tel.state == GOV_STATE_PAUSED_USER_ACTIVE
+        assert tel.can_compress is False
+
+        client = TestClient(app)
+        created = client.post(
+            "/api/v1/tasks",
+            json={
+                "name": "Force lever live task",
+                "task_mode": "LIVE_CONTINUOUS",
+                "source_paths": [str(live_dir)],
+                "output_archive_path": str(out_rsvx),
+            },
+        )
+        assert created.status_code == 200
+        task = created.json()["task"]
+        assert task["force_compress"] is False
+        tid = task["id"]
+
+        # При выключенном рычаге шаг откладывается из-за активности пользователя
+        step_blocked = client.post(f"/api/v1/tasks/{tid}/step-coldest")
+        assert step_blocked.status_code == 200
+        assert step_blocked.json()["executed"] is False
+
+        # Включаем рычаг принудительного сжатия — сжатие должно пойти немедленно без ожидания условий
+        on_resp = client.post(f"/api/v1/tasks/{tid}/force-compress", json={"force_compress": True})
+        assert on_resp.status_code == 200
+        on_task = on_resp.json()["task"]
+        assert on_task["force_compress"] is True
+        assert on_task["status"] == "ACTIVE_MONITORING"
+
+        # Ждем, пока фоновый воркер сожмет папку без ожидания 15 минут простоя
+        deadline = time.monotonic() + 8.0
+        sess = server_module.live_sessions[tid]
+        while time.monotonic() < deadline:
+            if sess.batches_completed >= 1 and out_rsvx.is_file():
+                break
+            time.sleep(0.05)
+        assert sess.batches_completed >= 1
+        assert out_rsvx.is_file()
+        assert st.get_task(tid)["force_compress"] is True
+
+        # Выключаем рычаг — возвращаемся к обычным условиям Governor
+        off_resp = client.patch(f"/api/v1/tasks/{tid}", json={"force_compress": False})
+        assert off_resp.status_code == 200
+        assert off_resp.json()["task"]["force_compress"] is False
+        assert sess.force_bypass_governor is False
+
+        # Добавляем новый файл при активном пользователе: сжатие не должно запускаться автоматически
+        f2 = live_dir / "cold_folder" / "b.txt"
+        f2.write_text("Second file waiting for governor\n" * 30, encoding="utf-8")
+        sess.rescan_filesystem()
+        step_after_off = client.post(f"/api/v1/tasks/{tid}/step-coldest")
+        assert step_after_off.status_code == 200
+        assert step_after_off.json()["executed"] is False
+
+        # Как только условия Governor выполнены, сжатие снова разрешено
+        server_module.global_governor.set_simulation_metrics(cpu_pct=15.0, idle_sec=1000.0)
+        step_eligible = client.post(f"/api/v1/tasks/{tid}/step-coldest")
+        assert step_eligible.status_code == 200
+        assert step_eligible.json()["executed"] is True
+    finally:
+        if "tid" in locals():
+            client.post(f"/api/v1/tasks/{tid}/pause")
+            client.delete(f"/api/v1/tasks/{tid}")
+        monkeypatch.setattr(server_module.global_governor._os_probe, "query_native_idle", orig_probe_query)
+        monkeypatch.setattr(server_module.global_governor._os_probe, "poll_hid_interrupt_activity", orig_probe_hid)
+        server_module.global_governor.set_simulation_metrics(cpu_pct=None, idle_sec=None)
 

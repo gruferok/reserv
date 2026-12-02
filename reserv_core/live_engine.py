@@ -913,6 +913,7 @@ class LiveCompressionSession:
         aead_cipher: int = CIPHER_XCHACHA20_POLY1305,
         solid_frame_size_mb: int = 16,
         governor: Optional[ResourceAndIdleGovernor] = None,
+        force_bypass_governor: bool = False,
         on_state_change: Optional[Callable[[Dict[str, Any]], None]] = None,
         on_progress: Optional[Callable[[str, float, Dict[str, Any]], None]] = None,
     ) -> None:
@@ -923,11 +924,13 @@ class LiveCompressionSession:
         self.aead_cipher = aead_cipher if password else CIPHER_NONE
         self.solid_frame_size_mb = max(1, int(solid_frame_size_mb))
         self.governor = governor or ResourceAndIdleGovernor()
+        self.force_bypass_governor = bool(force_bypass_governor)
         self.queue = ColdFirstPriorityQueue()
         self.on_state_change = on_state_change
         self.on_progress = on_progress
 
         self._stop_event = threading.Event()
+        self._wake_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._lock = threading.RLock()
 
@@ -938,6 +941,11 @@ class LiveCompressionSession:
 
         # Первичное сканирование дерева папок и построение очереди Cold-First
         self.rescan_filesystem()
+
+    def set_force_bypass_governor(self, enabled: bool) -> None:
+        """Включает или отключает принудительный обход условий Governor и мгновенно будит воркер."""
+        self.force_bypass_governor = bool(enabled)
+        self._wake_event.set()
 
     def rescan_filesystem(self) -> int:
         excluded = {
@@ -955,23 +963,33 @@ class LiveCompressionSession:
            обновляя выходной архив `.rsvx` и переводя папку в статус `CLEAN`.
         """
         with self._lock:
+            def _is_forced() -> bool:
+                return bool(force_bypass_governor or self.force_bypass_governor)
+
             gov_tel = self.governor.evaluate()
-            if not force_bypass_governor and not gov_tel.can_compress:
+            if not _is_forced() and not gov_tel.can_compress:
                 return {
                     "executed": False,
                     "reason": gov_tel.reason,
                     "governor": gov_tel.to_dict(),
+                    "force_bypass_governor": self.force_bypass_governor,
                     "cold_queue": self.queue.get_ordered_queue_snapshot(),
                 }
 
             # Перед шагом синхронизируем состояние ФС (добавления, модификации, удаления)
             self.rescan_filesystem()
+            with self.queue._lock:
+                total_dirs = len(self.queue.nodes_by_id)
+                remaining_dirty = sum(1 for n in self.queue.nodes_by_id.values() if n.dirty_count > 0)
             coldest = self.queue.peek_coldest()
             if coldest is None and not self.queue.pending_tombstone_sync:
+                if self.on_progress and total_dirs > 0:
+                    self.on_progress("completed", 1.0, {"clean_dirs": total_dirs, "total_dirs": total_dirs})
                 return {
                     "executed": False,
                     "reason": "Все папки в иерархии уже сжаты и актуальны (0 грязных файлов)",
                     "governor": gov_tel.to_dict(),
+                    "force_bypass_governor": self.force_bypass_governor,
                     "cold_queue": self.queue.get_ordered_queue_snapshot(),
                 }
 
@@ -985,7 +1003,7 @@ class LiveCompressionSession:
                 if self._stop_event.is_set():
                     preempted_reason = "Остановлено пользователем"
                     return True
-                if not force_bypass_governor:
+                if not _is_forced():
                     g = self.governor.evaluate()
                     if not g.can_compress:
                         preempted_reason = g.reason
@@ -1009,11 +1027,16 @@ class LiveCompressionSession:
                     if _preemption_check():
                         coldest.status = "COLD_QUEUED"
                         self.current_compressing_dir = None
+                        if self.on_progress and not self._stop_event.is_set():
+                            done_now = max(0, total_dirs - remaining_dirty)
+                            frac_now = (done_now / total_dirs) if total_dirs > 0 else 0.0
+                            self.on_progress("waiting", frac_now, {"clean_dirs": done_now, "total_dirs": total_dirs})
                         return {
                             "executed": False,
                             "preempted": True,
                             "reason": preempted_reason,
                             "governor": self.governor.evaluate().to_dict(),
+                            "force_bypass_governor": self.force_bypass_governor,
                             "cold_queue": self.queue.get_ordered_queue_snapshot(),
                         }
                     if os.path.isfile(df_rec.abs_path):
@@ -1038,6 +1061,23 @@ class LiveCompressionSession:
                 if os.path.isfile(df_rec.abs_path):
                     included_abs_files.add(os.path.realpath(df_rec.abs_path))
 
+            def _live_progress_cb(phase: str, fraction: float, details: Dict[str, Any]) -> None:
+                if not self.on_progress:
+                    return
+                if total_dirs > 0:
+                    done_before = max(0, total_dirs - remaining_dirty)
+                    overall = min(
+                        0.99 if remaining_dirty > 1 else 1.0,
+                        (done_before + min(1.0, max(0.0, float(fraction)))) / total_dirs,
+                    )
+                    eff_phase = "compressing" if (phase == "completed" and remaining_dirty > 1) else phase
+                    merged_details = dict(details or {})
+                    merged_details["clean_dirs"] = done_before + (1 if phase == "completed" else 0)
+                    merged_details["total_dirs"] = total_dirs
+                    self.on_progress(eff_phase, overall, merged_details)
+                else:
+                    self.on_progress(phase, fraction, details)
+
             # Инкрементально синхронизируем обработанные папки в `.rsvx` архив с проверкой вытеснения
             coord = OneShotBackupCoordinator(
                 solid_frame_size_mb=self.solid_frame_size_mb,
@@ -1051,7 +1091,7 @@ class LiveCompressionSession:
                     password=self.password,
                     aead_cipher=self.aead_cipher,
                     fast_kdf=True,
-                    progress_cb=self.on_progress,
+                    progress_cb=_live_progress_cb,
                     cancel_check=_preemption_check,
                     included_abs_files=included_abs_files,
                 )
@@ -1059,11 +1099,16 @@ class LiveCompressionSession:
                 if coldest is not None:
                     coldest.status = "COLD_QUEUED"
                 self.current_compressing_dir = None
+                if self.on_progress and not self._stop_event.is_set():
+                    done_now = max(0, total_dirs - remaining_dirty)
+                    frac_now = (done_now / total_dirs) if total_dirs > 0 else 0.0
+                    self.on_progress("waiting", frac_now, {"clean_dirs": done_now, "total_dirs": total_dirs})
                 return {
                     "executed": False,
                     "preempted": True,
                     "reason": preempted_reason or str(cancel_exc),
                     "governor": self.governor.evaluate().to_dict(),
+                    "force_bypass_governor": self.force_bypass_governor,
                     "cold_queue": self.queue.get_ordered_queue_snapshot(),
                 }
             except Exception:
@@ -1090,6 +1135,24 @@ class LiveCompressionSession:
             self.last_sync_ts = time.time()
             self.current_compressing_dir = None
 
+            if self.on_progress:
+                with self.queue._lock:
+                    total_after = len(self.queue.nodes_by_id)
+                    dirty_after = sum(1 for n in self.queue.nodes_by_id.values() if n.dirty_count > 0)
+                    clean_after = max(0, total_after - dirty_after)
+                if dirty_after == 0:
+                    self.on_progress(
+                        "completed",
+                        1.0,
+                        {"clean_dirs": total_after, "total_dirs": total_after, "total_files": stats.total_files},
+                    )
+                else:
+                    self.on_progress(
+                        "compressing",
+                        (clean_after / total_after) if total_after > 0 else 0.0,
+                        {"clean_dirs": clean_after, "total_dirs": total_after, "total_files": stats.total_files},
+                    )
+
             snapshot = self.get_status()
             if self.on_state_change:
                 self.on_state_change(snapshot)
@@ -1101,26 +1164,48 @@ class LiveCompressionSession:
                 "batches_completed": self.batches_completed,
                 "backup_stats": stats.to_dict(),
                 "governor": self.governor.evaluate().to_dict(),
+                "force_bypass_governor": self.force_bypass_governor,
                 "cold_queue": self.queue.get_ordered_queue_snapshot(),
             }
 
     def start_background_worker(self, poll_interval_sec: float = 1.5) -> None:
         if self._thread and self._thread.is_alive():
+            self._wake_event.set()
             return
         self._stop_event.clear()
+        self._wake_event.clear()
 
         def _loop() -> None:
             while not self._stop_event.is_set():
+                self._wake_event.clear()
+                did_work = False
                 try:
-                    gov = self.governor.evaluate()
-                    if gov.can_compress and (
-                        self.queue.peek_coldest() is not None or self.queue.pending_tombstone_sync
-                    ):
-                        self.step_compress_coldest_folder(force_bypass_governor=False)
+                    has_pending = (
+                        self.queue.peek_coldest() is not None
+                        or self.queue.pending_tombstone_sync
+                    )
+                    if has_pending:
+                        effective_force = self.force_bypass_governor
+                        can_run = effective_force or self.governor.evaluate().can_compress
+                        if can_run:
+                            res = self.step_compress_coldest_folder(force_bypass_governor=effective_force)
+                            did_work = bool(res.get("executed"))
+                        elif self.on_progress and not self._stop_event.is_set():
+                            with self.queue._lock:
+                                total_d = len(self.queue.nodes_by_id)
+                                dirty_d = sum(1 for n in self.queue.nodes_by_id.values() if n.dirty_count > 0)
+                                clean_d = max(0, total_d - dirty_d)
+                            self.on_progress(
+                                "waiting",
+                                (clean_d / total_d) if total_d > 0 else 0.0,
+                                {"clean_dirs": clean_d, "total_dirs": total_d},
+                            )
                 except Exception:
                     if self.on_progress:
                         self.on_progress("error", 0.0, {})
-                self._stop_event.wait(poll_interval_sec)
+                has_more = self.queue.peek_coldest() is not None or self.queue.pending_tombstone_sync
+                wait_sec = 0.05 if (did_work and self.force_bypass_governor and has_more) else poll_interval_sec
+                self._wake_event.wait(wait_sec)
 
         self._thread = threading.Thread(target=_loop, name=f"reserv-live-{self.task_id}", daemon=True)
         self._thread.start()
@@ -1128,6 +1213,7 @@ class LiveCompressionSession:
     def stop_background_worker(self, timeout_sec: Optional[float] = 2.0) -> bool:
         """Останавливает polling worker; возвращает False, если он не завершился за timeout."""
         self._stop_event.set()
+        self._wake_event.set()
         if self._thread and self._thread.is_alive():
             self._thread.join(timeout=timeout_sec)
         return not (self._thread and self._thread.is_alive())
@@ -1148,6 +1234,7 @@ class LiveCompressionSession:
             "source_paths": self.source_paths,
             "output_archive_path": self.output_archive_path,
             "governor": gov_dict,
+            "force_bypass_governor": self.force_bypass_governor,
             "current_compressing_dir": self.current_compressing_dir,
             "batches_completed": self.batches_completed,
             "total_directories": total_dirs,
@@ -1169,6 +1256,7 @@ class LiveCompressionSession:
             "source_paths": self.source_paths,
             "output_archive_path": self.output_archive_path,
             "governor": gov.to_dict(),
+            "force_bypass_governor": self.force_bypass_governor,
             "current_compressing_dir": self.current_compressing_dir,
             "batches_completed": self.batches_completed,
             "total_directories": len(q_snap),
